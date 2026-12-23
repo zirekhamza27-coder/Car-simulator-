@@ -38,6 +38,14 @@ enum class SteeringMode(val label: String) {
     BUTTONS("Tuşlar")
 }
 
+enum class CameraViewMode(val label: String, val shortTag: String) {
+    CHASE_3D("3D Takip", "TAKİP"),
+    FAR_3D("3D Uzak", "UZAK"),
+    HOOD_3D("Kaput Kamerası", "KAPUT"),
+    COCKPIT_3D("Kokpit / İç", "KOKPİT"),
+    TOP_DOWN("Kuş Bakışı", "ÜST")
+}
+
 enum class PaintFinish(val label: String) {
     METALLIC("Metalik"),
     MATTE("Mat"),
@@ -62,11 +70,11 @@ enum class ExhaustType(
     val flameScale: Float,
     val sideExit: Boolean = false
 ) {
-    STOCK(0, "Stok Tek", 0, 1, 0.7f),
-    DUAL_SPORT(1, "Spor Çift", 2500, 2, 1.15f),
-    TITANIUM_QUAD(2, "Titanium Quad", 6000, 4, 1.55f),
-    SIDE_TURBO(3, "Yan Çıkış Turbo", 9500, 2, 1.85f, sideExit = true),
-    FLAME_BEAST(4, "Alev Canavarı", 15000, 4, 2.35f)
+    STOCK(0, "Stok Tek", 0, 1, 0.50f),
+    DUAL_SPORT(1, "Spor Çift", 2500, 2, 0.72f),
+    TITANIUM_QUAD(2, "Titanium Quad", 6000, 4, 0.88f),
+    SIDE_TURBO(3, "Yan Çıkış Turbo", 9500, 2, 0.98f, sideExit = true),
+    FLAME_BEAST(4, "Varex Performans", 15000, 4, 1.15f)
 }
 
 enum class FlamePreset(

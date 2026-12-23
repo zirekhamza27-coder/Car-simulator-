@@ -607,21 +607,24 @@ object WorldRenderer {
         val sy = mh / level.worldHeight
 
         drawRoundRect(
-            color = Color(0xFF0A0F17).copy(alpha = 0.84f),
+            color = Color(0xFF0A0F17).copy(alpha = 0.86f),
             size = size,
             cornerRadius = CornerRadius(12f, 12f)
         )
-        drawRoundRect(
-            color = Color(0xFF2E3B4F),
-            size = size,
-            cornerRadius = CornerRadius(12f, 12f),
-            style = Stroke(width = 2f)
-        )
+
+        // Water Zones (Fırat Nehri & Karapınar Gölü)
+        for (wz in level.waterZones) {
+            drawRect(
+                color = Color(0xFF1976D2).copy(alpha = 0.82f),
+                topLeft = Offset((wz.x - wz.width / 2f) * sx, (wz.y - wz.height / 2f) * sy),
+                size = Size((wz.width * sx).coerceAtLeast(3f), (wz.height * sy).coerceAtLeast(3f))
+            )
+        }
 
         // Roads
         for (r in level.roads) {
             drawRect(
-                color = Color(0xFF334155),
+                color = Color(0xFF3E4C63),
                 topLeft = Offset((r.x - r.width / 2f) * sx, (r.y - r.height / 2f) * sy),
                 size = Size(r.width * sx, r.height * sy)
             )
@@ -630,12 +633,21 @@ object WorldRenderer {
         // Obstacles
         for (obs in level.obstacles) {
             if (obs.type == ObstacleType.BUILDING || obs.type == ObstacleType.WALL) {
+                val col = if (obs.landmarkKind != null) Color(0xFFC9B08A).copy(alpha = 0.85f) else Color(0xFF475569).copy(alpha = 0.72f)
                 drawRect(
-                    color = Color(0xFF475569).copy(alpha = 0.7f),
+                    color = col,
                     topLeft = Offset((obs.cx - obs.width / 2f) * sx, (obs.cy - obs.height / 2f) * sy),
                     size = Size((obs.width * sx).coerceAtLeast(2f), (obs.height * sy).coerceAtLeast(2f))
                 )
             }
+        }
+
+        // Fuel & Drift zones
+        for (fz in level.fuelZones) {
+            drawCircle(Color(0xFF00E676).copy(alpha = 0.7f), radius = 3.6f, center = Offset(fz.x * sx, fz.y * sy))
+        }
+        for (dz in level.driftZones) {
+            drawCircle(Color(0xFFFF6B1A).copy(alpha = 0.55f), radius = 4f, center = Offset(dz.x * sx, dz.y * sy), style = Stroke(1.4f))
         }
 
         // Target parking spot
@@ -645,7 +657,7 @@ object WorldRenderer {
 
         // Traffic dots
         for (tc in level.trafficCars) {
-            drawCircle(Color(0xFFFFC400).copy(alpha = 0.75f), radius = 2.6f, center = Offset(tc.x * sx, tc.y * sy))
+            drawCircle(Color(0xFFFFC400).copy(alpha = 0.8f), radius = 2.4f, center = Offset(tc.x * sx, tc.y * sy))
         }
 
         // Player dot
@@ -657,6 +669,191 @@ object WorldRenderer {
             Offset(px, py),
             Offset(px + cos(car.angle) * 10f, py + sin(car.angle) * 10f),
             strokeWidth = 2.2f
+        )
+
+        drawRoundRect(
+            color = Color(0xFF475C7A),
+            size = size,
+            cornerRadius = CornerRadius(12f, 12f),
+            style = Stroke(width = 2.2f)
+        )
+    }
+
+    /** Large interactive map renderer showing full Yavuzeli streets, Fırat Nehri, Karapınar Gölü, and landmark names. */
+    fun DrawScope.drawFullMap(
+        level: LevelDef,
+        car: PlayerCarState
+    ) {
+        val mw = size.width
+        val mh = size.height
+        val sx = mw / level.worldWidth
+        val sy = mh / level.worldHeight
+
+        drawRoundRect(
+            color = Color(0xFF141E24),
+            size = size,
+            cornerRadius = CornerRadius(16f, 16f)
+        )
+
+        // Subtle green terrain tint for Yavuzeli countryside
+        drawRoundRect(
+            color = Color(0xFF1E3225).copy(alpha = 0.65f),
+            size = size,
+            cornerRadius = CornerRadius(16f, 16f)
+        )
+
+        // Water zones (Fırat Nehri & Karapınar Gölü)
+        val waterTextPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            textAlign = Paint.Align.CENTER
+            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+            color = android.graphics.Color.parseColor("#B3E5FC")
+            textSize = (mw * 0.030f).coerceIn(11f, 20f)
+        }
+        for (wz in level.waterZones) {
+            drawRoundRect(
+                color = Color(0xFF1565C0).copy(alpha = 0.85f),
+                topLeft = Offset((wz.x - wz.width / 2f) * sx, (wz.y - wz.height / 2f) * sy),
+                size = Size(wz.width * sx, wz.height * sy),
+                cornerRadius = CornerRadius(8f, 8f)
+            )
+            drawContext.canvas.nativeCanvas.drawText(
+                wz.label,
+                wz.x * sx,
+                wz.y * sy,
+                waterTextPaint
+            )
+        }
+
+        // Roads
+        val roadLabelPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            textAlign = Paint.Align.CENTER
+            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+            color = android.graphics.Color.parseColor("#CFD8DC")
+            textSize = (mw * 0.025f).coerceIn(9f, 16f)
+        }
+        for (r in level.roads) {
+            drawRect(
+                color = Color(0xFF334155),
+                topLeft = Offset((r.x - r.width / 2f) * sx, (r.y - r.height / 2f) * sy),
+                size = Size(r.width * sx, r.height * sy)
+            )
+            if (r.horizontal) {
+                drawLine(
+                    Color(0xFFFFD54F).copy(alpha = 0.55f),
+                    Offset((r.x - r.width / 2f) * sx, r.y * sy),
+                    Offset((r.x + r.width / 2f) * sx, r.y * sy),
+                    strokeWidth = 1.6f,
+                    pathEffect = PathEffect.dashPathEffect(floatArrayOf(10f, 8f))
+                )
+            } else {
+                drawLine(
+                    Color(0xFFFFD54F).copy(alpha = 0.55f),
+                    Offset(r.x * sx, (r.y - r.height / 2f) * sy),
+                    Offset(r.x * sx, (r.y + r.height / 2f) * sy),
+                    strokeWidth = 1.6f,
+                    pathEffect = PathEffect.dashPathEffect(floatArrayOf(10f, 8f))
+                )
+            }
+        }
+        // Draw road names cleanly
+        for (r in level.roads) {
+            if (r.label.isNotEmpty() && r.horizontal) {
+                drawContext.canvas.nativeCanvas.drawText(r.label, r.x * sx * 0.62f, r.y * sy - 10f, roadLabelPaint)
+            }
+        }
+
+        // Buildings & Landmarks blocks
+        for (obs in level.obstacles) {
+            if (obs.type == ObstacleType.BUILDING) {
+                val col = when (obs.landmarkKind) {
+                    "CLOCK_TOWER" -> Color(0xFFFFC400)
+                    "MOSQUE" -> Color(0xFFE6DEC8)
+                    "RUMKALE" -> Color(0xFFD7A86E)
+                    "GOV_HALL" -> Color(0xFFD9C5A3)
+                    else -> Color(0xFF475569).copy(alpha = 0.85f)
+                }
+                drawRect(
+                    color = col,
+                    topLeft = Offset((obs.cx - obs.width / 2f) * sx, (obs.cy - obs.height / 2f) * sy),
+                    size = Size((obs.width * sx).coerceAtLeast(4f), (obs.height * sy).coerceAtLeast(4f))
+                )
+            } else if (obs.type == ObstacleType.TREE) {
+                drawCircle(Color(0xFF43A047).copy(alpha = 0.72f), radius = 3.6f, center = Offset(obs.cx * sx, obs.cy * sy))
+            }
+        }
+
+        // Drift & Fuel zones
+        for (fz in level.fuelZones) {
+            drawCircle(Color(0xFF00E676).copy(alpha = 0.3f), radius = fz.radius * sx, center = Offset(fz.x * sx, fz.y * sy))
+            drawCircle(Color(0xFF00E676), radius = fz.radius * sx, center = Offset(fz.x * sx, fz.y * sy), style = Stroke(2f))
+        }
+        for (dz in level.driftZones) {
+            drawCircle(Color(0xFFFF6B1A).copy(alpha = 0.24f), radius = dz.radius * sx, center = Offset(dz.x * sx, dz.y * sy))
+            drawCircle(Color(0xFFFF6B1A), radius = dz.radius * sx, center = Offset(dz.x * sx, dz.y * sy), style = Stroke(2f))
+        }
+
+        // Speed traps
+        for (trap in level.speedTraps) {
+            drawCircle(Color(0xFF00D4FF), radius = 4f, center = Offset(trap.x * sx, trap.y * sy))
+        }
+
+        // Traffic & NPC dots
+        for (tc in level.trafficCars) {
+            drawCircle(Color(0xFFFFC400), radius = 3.5f, center = Offset(tc.x * sx, tc.y * sy))
+        }
+        for (npc in level.npcs) {
+            drawCircle(Color(0xFFECEFF1).copy(alpha = 0.7f), radius = 2.0f, center = Offset(npc.x * sx, npc.y * sy))
+        }
+
+        // Landmark labels
+        val lmPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            textAlign = Paint.Align.CENTER
+            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+            textSize = (mw * 0.028f).coerceIn(10f, 17f)
+        }
+        val lmShadow = Paint(lmPaint).apply {
+            color = android.graphics.Color.BLACK
+            strokeWidth = 4f
+            style = Paint.Style.STROKE
+        }
+        for (lm in level.landmarks) {
+            val lx = lm.x * sx
+            val ly = lm.y * sy
+            drawCircle(Color(lm.colorHex), radius = 5.5f, center = Offset(lx, ly))
+            drawCircle(Color.White, radius = 5.5f, center = Offset(lx, ly), style = Stroke(1.3f))
+            drawContext.canvas.nativeCanvas.drawText(lm.name, lx, ly - 9f, lmShadow)
+            lmPaint.color = lm.colorHex.toInt()
+            drawContext.canvas.nativeCanvas.drawText(lm.name, lx, ly - 9f, lmPaint)
+        }
+
+        // Parking target if in Parking Mode
+        level.parkingSpot?.let { sp ->
+            drawCircle(Color(0xFF00E676), radius = 9f, center = Offset(sp.x * sx, sp.y * sy))
+        }
+
+        // Player arrow
+        val px = car.x * sx
+        val py = car.y * sy
+        withTransform({
+            translate(px, py)
+            rotate(Math.toDegrees(car.angle.toDouble()).toFloat(), pivot = Offset.Zero)
+        }) {
+            val arrow = Path().apply {
+                moveTo(11f, 0f)
+                lineTo(-7f, -7f)
+                lineTo(-4f, 0f)
+                lineTo(-7f, 7f)
+                close()
+            }
+            drawPath(arrow, Color(0xFFFF6B1A))
+            drawPath(arrow, Color.White, style = Stroke(1.8f))
+        }
+
+        drawRoundRect(
+            color = Color(0xFF475C7A),
+            size = size,
+            cornerRadius = CornerRadius(16f, 16f),
+            style = Stroke(width = 2.5f)
         )
     }
 }

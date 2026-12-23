@@ -58,7 +58,7 @@ class GameRepository(private val dao: GameDao) {
                     "tofas_dogan", "valkyrie_hyper" -> FlamePreset.PURPLE_PLASMA
                     else -> FlamePreset.CLASSIC_ORANGE
                 },
-                backfireLevel = if (spec.id.startsWith("tofas")) 5 else 4,
+                backfireLevel = if (spec.id.startsWith("tofas")) 3 else 2,
                 neonHex = when (spec.id) {
                     "tofas_sahin" -> 0xFFFF6B1A
                     "tofas_dogan" -> 0xFFD500F9

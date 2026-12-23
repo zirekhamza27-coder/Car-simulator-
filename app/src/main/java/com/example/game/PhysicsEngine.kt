@@ -313,7 +313,7 @@ object PhysicsEngine {
         // EXAGGERATED EXHAUST FLAME & POP-AND-BANG ENGINE
         // =====================================================
         val tips = getExhaustTips(car, spec, tuning)
-        val flameScale = tuning.exhaustType.flameScale * (0.72f + tuning.backfireLevel * 0.16f)
+        val flameScale = tuning.exhaustType.flameScale * (0.58f + tuning.backfireLevel * 0.11f)
         car.backfireCooldown = (car.backfireCooldown - clampedDt).coerceAtLeast(0f)
 
         val liftedThrottle = car.prevThrottle > 0.45f && input.throttle < 0.2f
@@ -324,40 +324,39 @@ object PhysicsEngine {
         }
 
         if (nosFiring) {
-            car.exhaustHeat = (car.exhaustHeat + clampedDt * 2.6f).coerceAtMost(1f)
+            car.exhaustHeat = (car.exhaustHeat + clampedDt * 2.2f).coerceAtMost(1f)
             tips.forEach { (tx, ty, ta) ->
-                vfx.emitContinuousNosFlame(tx, ty, ta, tuning.flamePreset, flameScale * 1.15f)
+                vfx.emitContinuousNosFlame(tx, ty, ta, tuning.flamePreset, flameScale * 0.9f)
             }
             if (car.backfireCooldown <= 0f) {
                 backfireFired = true
                 bigBackfireFired = true
-                car.backfireCooldown = 0.24f - tuning.backfireLevel * 0.025f
+                car.backfireCooldown = 0.28f - tuning.backfireLevel * 0.02f
                 tips.forEach { (tx, ty, ta) ->
-                    vfx.emitBackfireBurst(tx, ty, ta, tuning.flamePreset, flameScale * 1.1f, bigGunshot = true)
+                    vfx.emitBackfireBurst(tx, ty, ta, tuning.flamePreset, flameScale * 0.88f, bigGunshot = true)
                 }
             }
         } else if (input.revBlast) {
-            // Dedicated EGZOZ PATLAT (Anti-Lag / Gunshot Rev) mode!
-            car.exhaustHeat = (car.exhaustHeat + clampedDt * 3.0f).coerceAtMost(1f)
-            val interval = (0.19f - tuning.backfireLevel * 0.024f).coerceAtLeast(0.065f)
+            car.exhaustHeat = (car.exhaustHeat + clampedDt * 2.4f).coerceAtMost(1f)
+            val interval = (0.24f - tuning.backfireLevel * 0.02f).coerceAtLeast(0.11f)
             if (car.backfireCooldown <= 0f) {
                 backfireFired = true
                 bigBackfireFired = true
-                car.backfireCooldown = interval + Random.nextFloat() * 0.05f
+                car.backfireCooldown = interval + Random.nextFloat() * 0.06f
                 tips.forEach { (tx, ty, ta) ->
-                    vfx.emitBackfireBurst(tx, ty, ta, tuning.flamePreset, flameScale * 1.25f, bigGunshot = true)
+                    vfx.emitBackfireBurst(tx, ty, ta, tuning.flamePreset, flameScale, bigGunshot = true)
                 }
             }
         } else if ((upshifted && tuning.backfireLevel >= 2) ||
-            (liftedThrottle && car.rpm > (5800f - tuning.backfireLevel * 550f))
+            (liftedThrottle && car.rpm > (6000f - tuning.backfireLevel * 450f))
         ) {
             if (car.backfireCooldown <= 0f) {
                 backfireFired = true
-                bigBackfireFired = tuning.backfireLevel >= 3 || upshifted
-                car.backfireCooldown = 0.14f
-                car.exhaustHeat = (car.exhaustHeat + 0.35f).coerceAtMost(1f)
+                bigBackfireFired = tuning.backfireLevel >= 4 || upshifted
+                car.backfireCooldown = 0.18f
+                car.exhaustHeat = (car.exhaustHeat + 0.25f).coerceAtMost(1f)
                 tips.forEach { (tx, ty, ta) ->
-                    vfx.emitBackfireBurst(tx, ty, ta, tuning.flamePreset, flameScale, bigGunshot = bigBackfireFired)
+                    vfx.emitBackfireBurst(tx, ty, ta, tuning.flamePreset, flameScale * 0.85f, bigGunshot = bigBackfireFired)
                 }
             }
         } else {
@@ -558,6 +557,49 @@ object PhysicsEngine {
             tc.speed += (targetSpd - tc.speed) * (clampedDt * 4f).coerceAtMost(1f)
             tc.x += cos(tc.angle) * tc.speed * clampedDt
             tc.y += sin(tc.angle) * tc.speed * clampedDt
+        }
+    }
+
+    fun updateNpcs(npcs: List<PedestrianNpc>, player: PlayerCarState, dt: Float, honking: Boolean = false) {
+        val clampedDt = dt.coerceIn(0.001f, 0.05f)
+        for (npc in npcs) {
+            if (npc.path.isNotEmpty()) {
+                val wp = npc.path[npc.waypointIdx % npc.path.size]
+                val dx = wp.x - npc.x
+                val dy = wp.y - npc.y
+                val dist = hypot(dx, dy)
+                if (dist < 18f) {
+                    npc.waypointIdx = (npc.waypointIdx + 1) % npc.path.size
+                }
+                val desiredAngle = atan2(dy, dx)
+                npc.angle = desiredAngle
+                val moveSpeed = npc.speed * (if (npc.scaredTimer > 0f) 1.9f else 1f)
+                npc.x += cos(desiredAngle) * moveSpeed * clampedDt
+                npc.y += sin(desiredAngle) * moveSpeed * clampedDt
+                npc.walkPhase += clampedDt * (moveSpeed * 0.2f)
+            } else {
+                npc.walkPhase += clampedDt * (if (npc.scaredTimer > 0f) 6.5f else 2.5f)
+            }
+
+            val pdx = npc.x - player.x
+            val pdy = npc.y - player.y
+            val pDist = hypot(pdx, pdy)
+            if (honking && pDist < 240f && pDist > 0.01f) {
+                npc.scaredTimer = 1.6f
+                val nx = pdx / pDist
+                val ny = pdy / pDist
+                npc.x += nx * clampedDt * 58f
+                npc.y += ny * clampedDt * 58f
+            }
+            if (pDist < 72f && pDist > 0.01f) {
+                npc.scaredTimer = 1.4f
+                val nx = pdx / pDist
+                val ny = pdy / pDist
+                npc.x += nx * (72f - pDist) * 0.6f
+                npc.y += ny * (72f - pDist) * 0.6f
+            } else if (npc.scaredTimer > 0f) {
+                npc.scaredTimer = (npc.scaredTimer - clampedDt).coerceAtLeast(0f)
+            }
         }
     }
 

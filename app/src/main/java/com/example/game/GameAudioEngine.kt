@@ -39,6 +39,7 @@ class GameAudioEngine {
     @Volatile private var chimeSamplesLeft: Int = 0
     @Volatile private var sensorBeepSamplesLeft: Int = 0
     @Volatile private var sensorBeepFreq: Float = 950f
+    @Volatile private var hornBurstSamplesLeft: Int = 0
 
     fun start() {
         if (running) return
@@ -181,13 +182,16 @@ class GameAudioEngine {
                         impactSamplesLeft--
                     }
 
-                    // Dual-tone horn
-                    if (hornActive) {
-                        hornPhase1 += twoPi * 405.0 / sampleRate
-                        hornPhase2 += twoPi * 510.0 / sampleRate
+                    // Dual-tone Turkish air horn (punchy 415Hz + 520Hz with brass overtone)
+                    if (hornActive || hornBurstSamplesLeft > 0) {
+                        hornPhase1 += twoPi * 415.0 / sampleRate
+                        hornPhase2 += twoPi * 520.0 / sampleRate
                         if (hornPhase1 > twoPi) hornPhase1 -= twoPi
                         if (hornPhase2 > twoPi) hornPhase2 -= twoPi
-                        sample += (sin(hornPhase1).toFloat() * 0.14f + sin(hornPhase2).toFloat() * 0.12f)
+                        val h1 = sin(hornPhase1).toFloat() + sin(hornPhase1 * 2.0).toFloat() * 0.25f
+                        val h2 = sin(hornPhase2).toFloat() + sin(hornPhase2 * 2.0).toFloat() * 0.22f
+                        sample += tanh(((h1 + h2) * 0.65f).toDouble()).toFloat() * 0.34f
+                        if (hornBurstSamplesLeft > 0) hornBurstSamplesLeft--
                     }
 
                     // Parking sensor beep
@@ -248,6 +252,13 @@ class GameAudioEngine {
         if (sensorBeepSamplesLeft <= 0) {
             sensorBeepFreq = if (highUrgency) 1320f else 880f
             sensorBeepSamplesLeft = (sampleRate * 0.055f).toInt()
+        }
+    }
+
+    fun triggerHornBurst(durationSec: Float = 0.28f) {
+        val target = (sampleRate * durationSec).toInt()
+        if (hornBurstSamplesLeft < target) {
+            hornBurstSamplesLeft = target
         }
     }
 

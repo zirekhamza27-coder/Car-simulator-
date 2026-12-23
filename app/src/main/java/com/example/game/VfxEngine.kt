@@ -126,82 +126,78 @@ class VfxEngine {
         scale: Float,
         bigGunshot: Boolean = false
     ) {
-        val count = if (bigGunshot) 11 else 6
-        val speedBase = (if (bigGunshot) 340f else 220f) * (0.85f + scale * 0.25f)
+        val count = if (bigGunshot) 5 else 3
+        val speedBase = (if (bigGunshot) 200f else 135f) * (0.75f + scale * 0.2f)
 
         exhaustFlashX = x
         exhaustFlashY = y
         exhaustFlashColor = preset.glowHex
-        exhaustFlashIntensity = (if (bigGunshot) 1.35f else 0.85f).coerceAtMost(1.6f)
-        if (bigGunshot) {
-            shakeTrauma = (shakeTrauma + 0.36f * scale.coerceAtMost(1.6f)).coerceAtMost(1.1f)
-        } else {
-            shakeTrauma = (shakeTrauma + 0.14f).coerceAtMost(0.8f)
-        }
+        exhaustFlashIntensity = (if (bigGunshot) 0.78f else 0.48f).coerceAtMost(0.9f)
+        shakeTrauma = (shakeTrauma + (if (bigGunshot) 0.14f else 0.06f)).coerceAtMost(0.32f)
 
-        // Expanding glowing shockwave ring on gunshot pop
-        if (bigGunshot || Random.nextFloat() < 0.65f) {
+        // Subtle heat ring on bigger shift pop
+        if (bigGunshot && Random.nextFloat() < 0.55f) {
             shockwaves += ShockwaveRing(
-                x = x + cos(dirAngle) * 14f,
-                y = y + sin(dirAngle) * 14f,
-                radius = 5f,
-                maxRadius = (if (bigGunshot) 64f else 38f) * scale.coerceAtLeast(0.8f),
-                life = 0.26f,
-                maxLife = 0.26f,
+                x = x + cos(dirAngle) * 10f,
+                y = y + sin(dirAngle) * 10f,
+                radius = 4f,
+                maxRadius = 26f * scale.coerceAtLeast(0.7f),
+                life = 0.20f,
+                maxLife = 0.20f,
                 colorHex = preset.glowHex
             )
         }
 
-        // Layered flame tongues & Mach shock diamonds
+        // Crisp realistic flame tongues
         repeat(count) { i ->
-            val spread = (Random.nextFloat() - 0.5f) * 0.32f
+            val spread = (Random.nextFloat() - 0.5f) * 0.20f
             val a = dirAngle + spread
-            val spd = speedBase * (0.55f + Random.nextFloat() * 0.85f)
-            val life = (if (bigGunshot) 0.26f else 0.17f) + Random.nextFloat() * 0.10f
+            val spd = speedBase * (0.6f + Random.nextFloat() * 0.55f)
+            val life = (if (bigGunshot) 0.15f else 0.10f) + Random.nextFloat() * 0.06f
             flames += ExhaustFlameParticle(
-                x = x + cos(a) * (4f + i * 2.2f),
-                y = y + sin(a) * (4f + i * 2.2f),
+                x = x + cos(a) * (3f + i * 1.6f),
+                y = y + sin(a) * (3f + i * 1.6f),
                 vx = cos(a) * spd,
                 vy = sin(a) * spd,
                 life = life,
                 maxLife = life,
-                size = (11f + Random.nextFloat() * 11f) * scale,
+                size = (6.5f + Random.nextFloat() * 5.5f) * scale,
                 angle = a,
                 coreColor = preset.coreHex,
                 midColor = preset.midHex,
                 outerColor = preset.outerHex,
-                isMachDiamond = i % 3 == 0 && scale >= 1.15f
+                isMachDiamond = i == 0 && scale >= 0.85f
             )
         }
 
-        // Glowing hot embers shooting out
-        val emberCount = if (bigGunshot) 10 else 4
+        // Subtle hot sparks
+        val emberCount = if (bigGunshot) 4 else 2
         repeat(emberCount) {
-            val spread = (Random.nextFloat() - 0.5f) * 0.65f
+            val spread = (Random.nextFloat() - 0.5f) * 0.45f
             val a = dirAngle + spread
-            val spd = 280f + Random.nextFloat() * 300f * scale
+            val spd = 175f + Random.nextFloat() * 180f * scale
             sparks += SparkParticle(
                 x = x,
                 y = y,
                 vx = cos(a) * spd,
                 vy = sin(a) * spd,
-                life = 0.28f + Random.nextFloat() * 0.28f,
-                maxLife = 0.56f,
+                life = 0.18f + Random.nextFloat() * 0.16f,
+                maxLife = 0.34f,
                 colorHex = if (Random.nextBoolean()) preset.midHex else 0xFFFFF59D
             )
         }
 
-        // Dark soot puff accompanying bang
-        if (smoke.size < 270) {
+        // Light exhaust puff
+        if (smoke.size < 260) {
             smoke += SmokeParticle(
-                x = x + cos(dirAngle) * 18f,
-                y = y + sin(dirAngle) * 18f,
-                vx = cos(dirAngle) * 75f + (Random.nextFloat() - 0.5f) * 35f,
-                vy = sin(dirAngle) * 75f + (Random.nextFloat() - 0.5f) * 35f,
-                life = 0.6f,
-                maxLife = 0.6f,
-                size = 10f * scale.coerceAtLeast(0.8f),
-                growthRate = 38f,
+                x = x + cos(dirAngle) * 14f,
+                y = y + sin(dirAngle) * 14f,
+                vx = cos(dirAngle) * 48f + (Random.nextFloat() - 0.5f) * 20f,
+                vy = sin(dirAngle) * 48f + (Random.nextFloat() - 0.5f) * 20f,
+                life = 0.42f,
+                maxLife = 0.42f,
+                size = 6.5f * scale.coerceAtLeast(0.7f),
+                growthRate = 22f,
                 isDarkExhaust = true
             )
         }
@@ -217,18 +213,18 @@ class VfxEngine {
         exhaustFlashX = x
         exhaustFlashY = y
         exhaustFlashColor = preset.glowHex
-        exhaustFlashIntensity = 1.0f.coerceAtLeast(exhaustFlashIntensity)
-        val a = dirAngle + (Random.nextFloat() - 0.5f) * 0.14f
-        val spd = (360f + Random.nextFloat() * 140f) * (0.85f + scale * 0.25f)
-        if (flames.size < 230) {
+        exhaustFlashIntensity = 0.62f.coerceAtLeast(exhaustFlashIntensity)
+        val a = dirAngle + (Random.nextFloat() - 0.5f) * 0.08f
+        val spd = (240f + Random.nextFloat() * 80f) * (0.8f + scale * 0.2f)
+        if (flames.size < 200) {
             flames += ExhaustFlameParticle(
                 x = x,
                 y = y,
                 vx = cos(a) * spd,
                 vy = sin(a) * spd,
-                life = 0.16f,
-                maxLife = 0.16f,
-                size = (13f + Random.nextFloat() * 8f) * scale,
+                life = 0.12f,
+                maxLife = 0.12f,
+                size = (7f + Random.nextFloat() * 4f) * scale,
                 angle = a,
                 coreColor = preset.coreHex,
                 midColor = preset.midHex,

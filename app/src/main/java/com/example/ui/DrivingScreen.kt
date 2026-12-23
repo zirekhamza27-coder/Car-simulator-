@@ -1,16 +1,18 @@
 package com.example.ui
 
 import android.view.HapticFeedbackConstants
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -19,18 +21,25 @@ import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.VolumeOff
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.CloudQueue
 import androidx.compose.material.icons.filled.LightMode
+import androidx.compose.material.icons.filled.LocationOn
+import androidx.compose.material.icons.filled.Map
 import androidx.compose.material.icons.filled.Nightlight
 import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.TouchApp
+import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material.icons.filled.WbSunny
 import androidx.compose.material.icons.filled.WbTwilight
@@ -60,6 +69,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.R
+import com.example.data.CameraViewMode
 import com.example.data.GameMode
 import com.example.data.Gear
 import com.example.data.HudTelemetry
@@ -72,20 +82,23 @@ import com.example.game.GameAudioEngine
 import com.example.game.LevelDef
 import com.example.game.PhysicsEngine
 import com.example.game.PlayerCarState
+import com.example.game.Renderer3D.render3DWorld
 import com.example.game.VfxEngine
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.unit.sp
+import com.example.game.WorldRenderer.drawFullMap
 import com.example.game.WorldRenderer.drawMinimap
-import com.example.game.WorldRenderer.renderWorld
 import com.example.ui.theme.AsphaltBorder
 import com.example.ui.theme.AsphaltCard
 import com.example.ui.theme.CarbonBlack
 import com.example.ui.theme.CashGold
 import com.example.ui.theme.NitroOrange
 import com.example.ui.theme.ParkEmerald
-import com.example.ui.theme.RedlineCrimson
 import com.example.ui.theme.TextMuted
 import com.example.ui.theme.TextPrimary
 import com.example.ui.theme.TextSecondary
 import com.example.ui.theme.TurboCyan
+import kotlin.math.PI
 import kotlin.math.hypot
 
 @Composable
@@ -102,15 +115,10 @@ fun DrivingScreen(
     val tuning = uiState.selectedCarTuning
 
     val carState = remember(level.id, level.mode) {
-        PlayerCarState(
-            x = level.spawnX,
-            y = level.spawnY,
-            angle = level.spawnAngle
-        )
+        PlayerCarState(x = level.spawnX, y = level.spawnY, angle = level.spawnAngle)
     }
     val vfx = remember(level.id, level.mode) { VfxEngine() }
 
-    // Input mutable states (read inside 60fps loop without triggering Compose tree rebuilds)
     val gasDown = remember { mutableStateOf(false) }
     val brakeDown = remember { mutableStateOf(false) }
     val handbrakeDown = remember { mutableStateOf(false) }
@@ -121,13 +129,15 @@ fun DrivingScreen(
     val wheelSteer = remember { mutableFloatStateOf(0f) }
 
     var gear by remember(level.id) { mutableStateOf(Gear.DRIVE) }
+    var cameraMode by remember { mutableStateOf(CameraViewMode.CHASE_3D) }
     var headlightsOn by remember { mutableStateOf(true) }
-    var leftBlinker by remember { mutableStateOf(false) }
-    var rightBlinker by remember { mutableStateOf(false) }
     var hazardLights by remember { mutableStateOf(false) }
     var hornActive by remember { mutableStateOf(false) }
 
     var isPaused by remember { mutableStateOf(false) }
+    var showFullMap by remember { mutableStateOf(false) }
+    var cameraToast by remember { mutableStateOf<String?>(null) }
+    var cameraToastTrigger by remember { mutableIntStateOf(0) }
     var levelCompleted by remember { mutableStateOf(false) }
     var driftFinished by remember { mutableStateOf(false) }
     var earnedStars by remember { mutableIntStateOf(0) }
@@ -136,12 +146,20 @@ fun DrivingScreen(
     var telemetry by remember { mutableStateOf(HudTelemetry()) }
     var frameTick by remember { mutableIntStateOf(0) }
     var pulseTime by remember { mutableFloatStateOf(0f) }
-    var cameraX by remember { mutableFloatStateOf(level.spawnX) }
-    var cameraY by remember { mutableFloatStateOf(level.spawnY) }
-    var cameraZoom by remember { mutableFloatStateOf(1.1f) }
+    var smoothedCamYaw by remember(level.id, level.mode) { mutableFloatStateOf(level.spawnAngle) }
     var parkingAligned by remember { mutableStateOf(false) }
 
-    // Manage engine audio lifecycle
+    LaunchedEffect(cameraToastTrigger) {
+        if (cameraToastTrigger > 0) {
+            kotlinx.coroutines.delay(1400)
+            cameraToast = null
+        }
+    }
+
+    if (showFullMap) {
+        BackHandler { showFullMap = false }
+    }
+
     DisposableEffect(Unit) {
         audioEngine.engineActive = true
         onDispose {
@@ -152,8 +170,8 @@ fun DrivingScreen(
         }
     }
 
-    LaunchedEffect(level.id, level.mode, isPaused, levelCompleted, driftFinished) {
-        if (isPaused || levelCompleted || driftFinished) {
+    LaunchedEffect(level.id, level.mode, isPaused, showFullMap, levelCompleted, driftFinished) {
+        if (isPaused || showFullMap || levelCompleted || driftFinished) {
             audioEngine.engineActive = false
             audioEngine.slipAmount = 0f
             return@LaunchedEffect
@@ -172,7 +190,6 @@ fun DrivingScreen(
         var driftDropTimer = 0f
         var collisions = telemetry.collisionCount
         var backfires = telemetry.backfireCount
-        var cashEarned = telemetry.cashEarnedInSession
 
         while (true) {
             withFrameNanos { nanos ->
@@ -197,43 +214,33 @@ fun DrivingScreen(
                     gear = gear
                 )
 
-                val events = PhysicsEngine.stepCar(
-                    car = carState,
-                    input = input,
-                    spec = carSpec,
-                    tuning = tuning,
-                    level = level,
-                    weather = uiState.weatherMode,
-                    vfx = vfx,
-                    dt = dt
-                )
+                val events = PhysicsEngine.stepCar(carState, input, carSpec, tuning, level, uiState.weatherMode, vfx, dt)
                 PhysicsEngine.updateTraffic(level.trafficCars, carState, dt)
+                PhysicsEngine.updateNpcs(level.npcs, carState, dt, honking = hornActive)
                 vfx.update(dt, uiState.weatherMode == WeatherMode.RAIN)
 
-                // Audio sync
+                // Smooth trailing 3D chase camera yaw
+                var yawDiff = carState.angle - smoothedCamYaw
+                while (yawDiff > PI) yawDiff -= (2 * PI).toFloat()
+                while (yawDiff < -PI) yawDiff += (2 * PI).toFloat()
+                smoothedCamYaw += yawDiff * (dt * (if (cameraMode == CameraViewMode.HOOD_3D || cameraMode == CameraViewMode.COCKPIT_3D) 14f else 5.8f)).coerceAtMost(1f)
+
                 audioEngine.rpm = carState.rpm
                 audioEngine.throttle = input.throttle
                 audioEngine.boostPsi = carState.boostPsi
                 audioEngine.slipAmount = carState.slipAmount
                 audioEngine.nosActive = input.nos && carState.nosAmount > 0.02f && input.throttle > 0.1f
                 audioEngine.hornActive = hornActive
-                audioEngine.backfirePower = 0.55f + tuning.backfireLevel * 0.18f
+                audioEngine.backfirePower = 0.45f + tuning.backfireLevel * 0.15f
 
                 if (events.backfireTriggered) {
                     backfires++
-                    audioEngine.triggerBackfire(if (events.bigBackfire) 1.25f else 0.78f)
+                    audioEngine.triggerBackfire(if (events.bigBackfire) 1.05f else 0.65f)
                     if (events.bigBackfire) {
                         view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
-                        if (level.mode == GameMode.FREE_ROAM && backfires % 5 == 0) {
-                            cashEarned += 50
-                            viewModel.awardSessionCash(50)
-                            vfx.addPopup(carState.x, carState.y - 40f, "+₺50 ALEV!", 0xFFFF9248)
-                        }
                     }
                 }
-                if (events.blowOffTriggered) {
-                    audioEngine.triggerBlowOff()
-                }
+                if (events.blowOffTriggered) audioEngine.triggerBlowOff()
                 if (events.collisionStrength > 0.25f) {
                     collisions++
                     audioEngine.triggerImpact(events.collisionStrength)
@@ -242,22 +249,19 @@ fun DrivingScreen(
                     if (driftCurrent > 0) {
                         driftCurrent = 0
                         driftCombo = 1
-                        vfx.addPopup(carState.x, carState.y - 45f, "DRİFT İPTAL", 0xFFFF2E4C)
+                        vfx.addPopup(carState.x, carState.y, "DRİFT İPTAL", 0xFFFF2E4C)
                     }
                 }
                 if (events.speedTrapPassed > 0) {
                     val reward = events.speedTrapPassed * 4
-                    cashEarned += reward
                     viewModel.awardSessionCash(reward)
-                    vfx.addPopup(carState.x, carState.y - 52f, "RADAR ${events.speedTrapPassed} KM/H +₺$reward", 0xFF00D4FF)
+                    vfx.addPopup(carState.x, carState.y, "RADAR ${events.speedTrapPassed} KM/H +₺$reward", 0xFF00D4FF)
                 }
 
-                // Drift scoring logic (Free Roam & Drift Arena!)
                 val driftingNow = carState.slipAmount > 0.28f && carState.speedKmh >= 24
                 if (driftingNow) {
                     val inBonusZone = level.driftZones.any { hypot(carState.x - it.x, carState.y - it.y) < it.radius }
-                    val zoneMult = if (inBonusZone) 2 else 1
-                    driftCurrent += ((carState.slipAmount * carState.speedKmh * dt * 2.4f) * driftCombo * zoneMult).toInt()
+                    driftCurrent += ((carState.slipAmount * carState.speedKmh * dt * 2.4f) * driftCombo * (if (inBonusZone) 2 else 1)).toInt()
                     driftDropTimer = 1.45f
                     if (driftCurrent > 400 && driftCombo < 2) driftCombo = 2
                     if (driftCurrent > 1200 && driftCombo < 3) driftCombo = 3
@@ -265,20 +269,17 @@ fun DrivingScreen(
                 } else if (driftCurrent > 0) {
                     driftDropTimer -= dt
                     if (driftDropTimer <= 0f) {
-                        val banked = driftCurrent
-                        driftBanked += banked
-                        val driftCash = (banked / 8).coerceAtLeast(10)
+                        driftBanked += driftCurrent
+                        val driftCash = (driftCurrent / 8).coerceAtLeast(10)
                         if (level.mode != GameMode.PARKING) {
-                            cashEarned += driftCash
                             viewModel.awardSessionCash(driftCash)
-                            vfx.addPopup(carState.x, carState.y - 46f, "+₺$driftCash DRİFT!", 0xFF00E676)
+                            vfx.addPopup(carState.x, carState.y, "+₺$driftCash DRİFT", 0xFF00E676)
                         }
                         driftCurrent = 0
                         driftCombo = 1
                     }
                 }
 
-                // Drift Arena Timer
                 if (level.mode == GameMode.DRIFT_ARENA) {
                     driftTimeLeft = (driftTimeLeft - dt).coerceAtLeast(0f)
                     if (driftTimeLeft <= 0f) {
@@ -291,17 +292,15 @@ fun DrivingScreen(
                     }
                 }
 
-                // Parking Mode completion check
                 var distToSpot = 999f
                 var angErr = 90f
                 var inside = false
                 level.parkingSpot?.let { spot ->
                     distToSpot = hypot(carState.x - spot.x, carState.y - spot.y)
                     angErr = PhysicsEngine.parkingAngleErrorDeg(carState.angle, spot.angle)
-                    inside = distToSpot < 26f && angErr < 18f
+                    inside = distToSpot < 28f && angErr < 20f
                     parkingAligned = inside
 
-                    // Parking distance sensor beeps
                     if (distToSpot < 220f && carState.speedKmh > 2 && !inside) {
                         sensorBeepTimer -= dt
                         if (sensorBeepTimer <= 0f) {
@@ -330,14 +329,6 @@ fun DrivingScreen(
                     }
                 }
 
-                // Smooth velocity-lead camera & dynamic speed zoom
-                val lookAheadX = carState.x + carState.vx * 0.22f
-                val lookAheadY = carState.y + carState.vy * 0.22f
-                cameraX += (lookAheadX - cameraX) * (dt * 6.5f).coerceAtMost(1f)
-                cameraY += (lookAheadY - cameraY) * (dt * 6.5f).coerceAtMost(1f)
-                val targetZoom = (1.26f - (carState.speedKmh / 420f)).coerceIn(0.76f, 1.26f)
-                cameraZoom += (targetZoom - cameraZoom) * (dt * 3.5f).coerceAtMost(1f)
-
                 uiSyncTimer += dt
                 if (uiSyncTimer >= 0.06f) {
                     uiSyncTimer = 0f
@@ -354,19 +345,13 @@ fun DrivingScreen(
                         driftBanked = driftBanked,
                         driftCombo = driftCombo,
                         driftTimeLeft = driftTimeLeft,
-                        cashEarnedInSession = cashEarned,
                         backfireCount = backfires,
                         collisionCount = collisions,
-                        health = carState.health,
                         parkingDistance = distToSpot,
                         parkingAngleDiffDeg = angErr,
                         isInsideParkingBay = inside,
                         parkingHoldProgress = (parkingHold / 1.1f).coerceIn(0f, 1f),
-                        elapsedTime = elapsed,
-                        headlightsOn = headlightsOn,
-                        leftBlinker = leftBlinker,
-                        rightBlinker = rightBlinker,
-                        hazardLights = hazardLights
+                        elapsedTime = elapsed
                     )
                 }
 
@@ -376,393 +361,412 @@ fun DrivingScreen(
     }
 
     Box(modifier = Modifier.fillMaxSize().background(CarbonBlack)) {
-        // FULL-BLEED 60FPS GAME WORLD CANVAS
+        // FULL-SCREEN 3D PERSPECTIVE WORLD CANVAS
         Canvas(modifier = Modifier.fillMaxSize().testTag("game_canvas")) {
             val _tick = frameTick
-            renderWorld(
+            render3DWorld(
                 level = level,
                 car = carState,
                 spec = carSpec,
                 tuning = tuning,
                 vfx = vfx,
+                cameraMode = cameraMode,
                 timeOfDay = uiState.timeOfDay,
                 weather = uiState.weatherMode,
                 headlightsOn = headlightsOn,
-                leftBlinker = leftBlinker,
-                rightBlinker = rightBlinker,
+                leftBlinker = false,
+                rightBlinker = false,
                 hazardLights = hazardLights,
                 parkingAligned = parkingAligned,
                 parkingHoldProgress = telemetry.parkingHoldProgress,
                 pulseTime = pulseTime,
-                cameraX = cameraX,
-                cameraY = cameraY,
-                cameraZoom = cameraZoom
+                smoothedCamYaw = smoothedCamYaw,
+                hornActive = hornActive
             )
         }
 
-        // SAFE-AREA ADAPTIVE HUD OVERLAY
-        BoxWithConstraints(
+        // LANDSCAPE HUD OVERLAY
+        Box(
             modifier = Modifier
                 .fillMaxSize()
                 .windowInsetsPadding(WindowInsets.safeDrawing)
-                .padding(horizontal = 10.dp, vertical = 8.dp)
+                .padding(horizontal = 12.dp, vertical = 8.dp)
         ) {
-            val isLandscape = maxWidth > maxHeight
-
-            // TOP HUD ROW
+            // TOP BAR
             Row(
                 modifier = Modifier.fillMaxWidth().align(Alignment.TopCenter),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.Top
             ) {
-                // Left: Pause + Mode/Level status badge
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    QuickHudIconChip(
-                        icon = Icons.Default.Pause,
-                        contentDescription = "Duraklat",
-                        active = false,
-                        activeColor = NitroOrange,
-                        onClick = { isPaused = true },
-                        testTag = "btn_pause"
-                    )
-                    Surface(
-                        color = Color(0xCC0C1118),
-                        shape = RoundedCornerShape(12.dp),
-                        border = BorderStroke(1.dp, AsphaltBorder)
-                    ) {
-                        Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)) {
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                    QuickHudIconChip(Icons.Default.Pause, "Duraklat", false, NitroOrange, { isPaused = true }, "btn_pause")
+                    Surface(color = Color(0xCC0C1118), shape = RoundedCornerShape(10.dp), border = BorderStroke(1.dp, AsphaltBorder)) {
+                        Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)) {
                             Text(
                                 text = when (level.mode) {
                                     GameMode.PARKING -> "BÖLÜM ${level.id}"
                                     GameMode.DRIFT_ARENA -> "${telemetry.driftTimeLeft.toInt()} SN"
-                                    GameMode.FREE_ROAM -> "SERBEST"
+                                    GameMode.FREE_ROAM -> "YAVUZELİ"
                                 },
                                 style = MaterialTheme.typography.labelMedium,
                                 color = NitroOrange
                             )
+                            Text(formatCash(uiState.profile.cash), style = MaterialTheme.typography.labelSmall, color = CashGold)
+                        }
+                    }
+
+                    // Prominent Camera Switcher Pill showing active mode label
+                    Surface(
+                        modifier = Modifier
+                            .height(48.dp)
+                            .clip(RoundedCornerShape(50))
+                            .clickable {
+                                val entries = CameraViewMode.entries
+                                cameraMode = entries[(cameraMode.ordinal + 1) % entries.size]
+                                cameraToast = "KAMERA: ${cameraMode.label.uppercase()}"
+                                cameraToastTrigger++
+                            }
+                            .testTag("btn_camera_mode"),
+                        color = TurboCyan.copy(alpha = 0.24f),
+                        shape = RoundedCornerShape(50),
+                        border = BorderStroke(1.3.dp, TurboCyan.copy(alpha = 0.78f))
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 11.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                        ) {
+                            Icon(Icons.Default.Videocam, contentDescription = "Kamera Değiştir", tint = TurboCyan, modifier = Modifier.size(18.dp))
                             Text(
-                                text = formatCash(uiState.profile.cash),
-                                style = MaterialTheme.typography.labelSmall,
-                                color = CashGold
+                                text = cameraMode.shortTag,
+                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                                color = TextPrimary
                             )
                         }
                     }
+
+                    // Compact quick utility strip right alongside camera badge
+                    QuickHudIconChip(
+                        icon = when (uiState.timeOfDay) {
+                            TimeOfDay.DAY -> Icons.Default.WbSunny
+                            TimeOfDay.SUNSET -> Icons.Default.WbTwilight
+                            TimeOfDay.NIGHT -> Icons.Default.Nightlight
+                        },
+                        contentDescription = "Zaman",
+                        active = true,
+                        activeColor = CashGold,
+                        onClick = { viewModel.cycleTimeOfDay() },
+                        testTag = "btn_time_of_day"
+                    )
+                    QuickHudIconChip(Icons.Default.CloudQueue, "Yağmur", uiState.weatherMode == WeatherMode.RAIN, TurboCyan, { viewModel.toggleWeather() }, "btn_weather")
+                    QuickHudIconChip(Icons.Default.LightMode, "Far", headlightsOn, Color(0xFFFFF59D), { headlightsOn = !headlightsOn }, "btn_headlights")
+                    QuickHudIconChip(Icons.Default.Warning, "Dörtlü", hazardLights, NitroOrange, { hazardLights = !hazardLights }, "btn_hazards")
+                    QuickHudIconChip(Icons.Default.TouchApp, "Kontrol", uiState.steeringMode == SteeringMode.WHEEL, TurboCyan, { viewModel.toggleSteeringMode() }, "btn_steer_mode")
+                    QuickHudIconChip(
+                        if (uiState.profile.soundEnabled) Icons.AutoMirrored.Filled.VolumeUp else Icons.AutoMirrored.Filled.VolumeOff,
+                        "Ses",
+                        uiState.profile.soundEnabled,
+                        ParkEmerald,
+                        { viewModel.toggleSound() },
+                        "btn_sound"
+                    )
                 }
 
-                // Center: Parking Alignment Sensor OR Drift Combo Score
-                if (level.mode == GameMode.PARKING) {
-                    Surface(
-                        color = Color(0xCC0C1118),
-                        shape = RoundedCornerShape(12.dp),
-                        border = BorderStroke(
-                            1.5.dp,
-                            if (telemetry.isInsideParkingBay) ParkEmerald else Color(0xFFFFC400).copy(alpha = 0.6f)
-                        )
-                    ) {
-                        Column(
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally
+                // Right: Interactive Minimap + Parking/Drift Pill
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.Top) {
+                    if (level.mode == GameMode.PARKING) {
+                        Surface(
+                            color = Color(0xCC0C1118),
+                            shape = RoundedCornerShape(10.dp),
+                            border = BorderStroke(1.5.dp, if (telemetry.isInsideParkingBay) ParkEmerald else Color(0xFFFFC400).copy(alpha = 0.6f))
                         ) {
-                            Text(
-                                text = if (telemetry.isInsideParkingBay) "DUR / P'YE AL!" else "${telemetry.parkingDistance.toInt()}m",
-                                style = MaterialTheme.typography.labelLarge,
-                                color = if (telemetry.isInsideParkingBay) ParkEmerald else Color(0xFFFFC400)
-                            )
-                            Text(
-                                text = "Açı: ${telemetry.parkingAngleDiffDeg.toInt()}°",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = TextSecondary
-                            )
+                            Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                                Text(
+                                    if (telemetry.isInsideParkingBay) "DUR / P!" else "${telemetry.parkingDistance.toInt()}m",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = if (telemetry.isInsideParkingBay) ParkEmerald else Color(0xFFFFC400)
+                                )
+                                Text("Açı: ${telemetry.parkingAngleDiffDeg.toInt()}°", style = MaterialTheme.typography.labelSmall, color = TextSecondary)
+                            }
+                        }
+                    } else if (telemetry.driftScore > 0 || level.mode == GameMode.DRIFT_ARENA) {
+                        Surface(color = Color(0xCC0C1118), shape = RoundedCornerShape(10.dp), border = BorderStroke(1.5.dp, NitroOrange)) {
+                            Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                                Text("DRİFT ${telemetry.driftScore} x${telemetry.driftCombo}", style = MaterialTheme.typography.labelMedium, color = NitroOrange)
+                                Text("TOPLAM: ${telemetry.driftBanked}", style = MaterialTheme.typography.labelSmall, color = ParkEmerald)
+                            }
                         }
                     }
-                } else if (telemetry.driftScore > 0 || level.mode == GameMode.DRIFT_ARENA) {
-                    Surface(
-                        color = Color(0xCC0C1118),
-                        shape = RoundedCornerShape(12.dp),
-                        border = BorderStroke(1.5.dp, NitroOrange)
-                    ) {
-                        Column(
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally
-                        ) {
-                            Text(
-                                text = "DRİFT ${telemetry.driftScore} x${telemetry.driftCombo}",
-                                style = MaterialTheme.typography.labelLarge,
-                                color = NitroOrange
-                            )
-                            Text(
-                                text = "TOPLAM: ${telemetry.driftBanked}",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = ParkEmerald
-                            )
-                        }
-                    }
-                }
 
-                // Right: Minimap + compact car toggle strip
-                Column(
-                    horizontalAlignment = Alignment.End,
-                    verticalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    Canvas(
-                        modifier = Modifier.size(if (isLandscape) 94.dp else 74.dp)
+                    // Tappable Minimap opens full interactive Yavuzeli Haritası
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(12.dp))
+                            .clickable { showFullMap = true }
+                            .testTag("btn_open_map")
                     ) {
-                        val _tick = frameTick
-                        drawMinimap(level, carState)
+                        Canvas(modifier = Modifier.size(86.dp)) {
+                            val _tick = frameTick
+                            drawMinimap(level, carState)
+                        }
+                        Surface(
+                            color = Color(0xD80E141E),
+                            shape = RoundedCornerShape(bottomStart = 8.dp, bottomEnd = 8.dp),
+                            border = BorderStroke(1.dp, TurboCyan.copy(alpha = 0.5f))
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(3.dp)
+                            ) {
+                                Icon(Icons.Default.Map, null, tint = TurboCyan, modifier = Modifier.size(11.dp))
+                                Text(
+                                    text = if (level.mode == GameMode.FREE_ROAM) "YAVUZELİ" else "HARİTA",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 8.5.sp, fontWeight = FontWeight.Bold),
+                                    color = TextPrimary
+                                )
+                            }
+                        }
                     }
                 }
             }
 
-            // COMPACT UTILITY STRIP (Time-of-day, Rain, Lights, Hazards, Horn, Steering, Sound)
-            Row(
-                modifier = Modifier
-                    .align(Alignment.TopStart)
-                    .padding(top = 56.dp),
-                horizontalArrangement = Arrangement.spacedBy(4.dp)
-            ) {
-                QuickHudIconChip(
-                    icon = when (uiState.timeOfDay) {
-                        TimeOfDay.DAY -> Icons.Default.WbSunny
-                        TimeOfDay.SUNSET -> Icons.Default.WbTwilight
-                        TimeOfDay.NIGHT -> Icons.Default.Nightlight
-                    },
-                    contentDescription = "Zaman",
-                    active = true,
-                    activeColor = CashGold,
-                    onClick = { viewModel.cycleTimeOfDay() },
-                    testTag = "btn_time_of_day"
-                )
-                QuickHudIconChip(
-                    icon = Icons.Default.CloudQueue,
-                    contentDescription = "Yağmur",
-                    active = uiState.weatherMode == WeatherMode.RAIN,
-                    activeColor = TurboCyan,
-                    onClick = { viewModel.toggleWeather() },
-                    testTag = "btn_weather"
-                )
-                QuickHudIconChip(
-                    icon = Icons.Default.LightMode,
-                    contentDescription = "Far",
-                    active = headlightsOn,
-                    activeColor = Color(0xFFFFF59D),
-                    onClick = { headlightsOn = !headlightsOn },
-                    testTag = "btn_headlights"
-                )
-                QuickHudIconChip(
-                    icon = Icons.Default.Warning,
-                    contentDescription = "Dörtlü",
-                    active = hazardLights,
-                    activeColor = NitroOrange,
-                    onClick = { hazardLights = !hazardLights },
-                    testTag = "btn_hazards"
-                )
-                QuickHudIconChip(
-                    icon = Icons.Default.TouchApp,
-                    contentDescription = "Kontrol",
-                    active = uiState.steeringMode == SteeringMode.WHEEL,
-                    activeColor = TurboCyan,
-                    onClick = { viewModel.toggleSteeringMode() },
-                    testTag = "btn_steer_mode"
-                )
-                QuickHudIconChip(
-                    icon = if (uiState.profile.soundEnabled) Icons.AutoMirrored.Filled.VolumeUp else Icons.AutoMirrored.Filled.VolumeOff,
-                    contentDescription = "Ses",
-                    active = uiState.profile.soundEnabled,
-                    activeColor = ParkEmerald,
-                    onClick = { viewModel.toggleSound() },
-                    testTag = "btn_sound"
-                )
-                HoldControlButton(
-                    onPressedChange = { hornActive = it },
-                    modifier = Modifier.size(48.dp).testTag("btn_horn"),
+            // Camera Switch Toast Banner
+            cameraToast?.let { msg ->
+                Surface(
+                    modifier = Modifier.align(Alignment.TopCenter).padding(top = 56.dp),
+                    color = Color(0xE60C121C),
                     shape = RoundedCornerShape(50),
-                    activeColor = CashGold
+                    border = BorderStroke(1.5.dp, TurboCyan)
                 ) {
-                    Icon(Icons.Default.NotificationsActive, "Korna", tint = TextPrimary, modifier = Modifier.size(20.dp))
+                    Row(
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 7.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Icon(Icons.Default.Videocam, null, tint = TurboCyan, modifier = Modifier.size(16.dp))
+                        Text(msg, style = MaterialTheme.typography.labelLarge, color = TextPrimary)
+                    }
                 }
             }
 
-            // BOTTOM CONTROLS CLUSTER (Adaptive for Portrait & Landscape!)
-            if (isLandscape) {
-                // Landscape: Steering Left, Tacho Center, Gear + Pedals Right
-                Row(
-                    modifier = Modifier.fillMaxWidth().align(Alignment.BottomCenter),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.Bottom
-                ) {
-                    if (uiState.steeringMode == SteeringMode.WHEEL) {
-                        SteeringWheelControl(
-                            onSteerChange = { wheelSteer.floatValue = it },
-                            sizeDp = 126.dp
-                        )
-                    } else {
-                        ButtonSteeringControls(
-                            onLeftChange = { btnLeftDown.value = it },
-                            onRightChange = { btnRightDown.value = it }
-                        )
-                    }
-
-                    CompactTachometerHud(telemetry = telemetry)
-
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.Bottom
-                    ) {
-                        GearSelectorBar(currentGear = gear, onSelectGear = { gear = it })
-                        PedalControlsCluster(
-                            onGasChange = { gasDown.value = it },
-                            onBrakeChange = { brakeDown.value = it },
-                            onHandbrakeChange = { handbrakeDown.value = it },
-                            onNosChange = { nosDown.value = it },
-                            onRevBlastChange = { revBlastDown.value = it }
-                        )
-                    }
+            // BOTTOM LANDSCAPE CONTROLS
+            Row(
+                modifier = Modifier.fillMaxWidth().align(Alignment.BottomCenter),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.Bottom
+            ) {
+                if (uiState.steeringMode == SteeringMode.WHEEL) {
+                    SteeringWheelControl(onSteerChange = { wheelSteer.floatValue = it }, sizeDp = 128.dp)
+                } else {
+                    ButtonSteeringControls(
+                        onLeftChange = { btnLeftDown.value = it },
+                        onRightChange = { btnRightDown.value = it }
+                    )
                 }
-            } else {
-                // Portrait: Tacho & Gear neatly above Ergonomic Bottom Controls
-                Column(
-                    modifier = Modifier.fillMaxWidth().align(Alignment.BottomCenter),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
+
+                Row(
+                    verticalAlignment = Alignment.Bottom,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.Bottom
-                    ) {
-                        CompactTachometerHud(telemetry = telemetry)
-                        GearSelectorBar(currentGear = gear, onSelectGear = { gear = it })
-                    }
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.Bottom
-                    ) {
-                        if (uiState.steeringMode == SteeringMode.WHEEL) {
-                            SteeringWheelControl(
-                                onSteerChange = { wheelSteer.floatValue = it },
-                                sizeDp = 122.dp
+                    // Prominent thumb-accessible Horn (KORNA) button right next to tachometer
+                    HoldControlButton(
+                        onPressedChange = { pressed ->
+                            hornActive = pressed
+                            if (pressed) {
+                                audioEngine.triggerHornBurst(0.28f)
+                                view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                            }
+                        },
+                        modifier = Modifier.size(58.dp).testTag("btn_horn"),
+                        color = Color(0xDD2E2307),
+                        activeColor = CashGold,
+                        borderColor = CashGold,
+                        shape = RoundedCornerShape(50)
+                    ) { isDown ->
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            Icon(
+                                Icons.Default.NotificationsActive,
+                                contentDescription = "Korna",
+                                tint = if (isDown) CarbonBlack else CashGold,
+                                modifier = Modifier.size(22.dp)
                             )
-                        } else {
-                            ButtonSteeringControls(
-                                onLeftChange = { btnLeftDown.value = it },
-                                onRightChange = { btnRightDown.value = it }
+                            Text(
+                                text = stringResource(R.string.hud_horn),
+                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 8.sp, fontWeight = FontWeight.Bold),
+                                color = if (isDown) CarbonBlack else TextPrimary
                             )
                         }
-                        PedalControlsCluster(
-                            onGasChange = { gasDown.value = it },
-                            onBrakeChange = { brakeDown.value = it },
-                            onHandbrakeChange = { handbrakeDown.value = it },
-                            onNosChange = { nosDown.value = it },
-                            onRevBlastChange = { revBlastDown.value = it }
-                        )
+                    }
+
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        GearSelectorBar(currentGear = gear, onSelectGear = { gear = it })
+                        CompactTachometerHud(telemetry = telemetry)
+                    }
+                }
+
+                PedalControlsCluster(
+                    onGasChange = { gasDown.value = it },
+                    onBrakeChange = { brakeDown.value = it },
+                    onHandbrakeChange = { handbrakeDown.value = it },
+                    onNosChange = { nosDown.value = it },
+                    onRevBlastChange = { revBlastDown.value = it }
+                )
+            }
+        }
+
+        if (showFullMap) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color(0xD805070B))
+                    .windowInsetsPadding(WindowInsets.safeDrawing)
+                    .padding(14.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Surface(
+                    color = AsphaltCard,
+                    shape = RoundedCornerShape(20.dp),
+                    border = BorderStroke(1.5.dp, TurboCyan.copy(alpha = 0.7f)),
+                    modifier = Modifier.fillMaxSize()
+                ) {
+                    Column(modifier = Modifier.fillMaxSize().padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Icon(Icons.Default.Map, null, tint = TurboCyan, modifier = Modifier.size(22.dp))
+                                Text(
+                                    text = if (level.mode == GameMode.FREE_ROAM) "YAVUZELİ HARİTASI • GAZİANTEP" else level.title.uppercase(),
+                                    style = MaterialTheme.typography.titleLarge,
+                                    color = TextPrimary
+                                )
+                            }
+                            Surface(
+                                color = Color(0xFF232C3C),
+                                shape = CircleShape,
+                                modifier = Modifier
+                                    .size(48.dp)
+                                    .clip(CircleShape)
+                                    .clickable { showFullMap = false }
+                                    .testTag("btn_close_map")
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(Icons.Default.Close, "Kapat", tint = TextPrimary)
+                                }
+                            }
+                        }
+
+                        Row(modifier = Modifier.fillMaxSize(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                            Box(modifier = Modifier.weight(1.65f).fillMaxHeight()) {
+                                Canvas(modifier = Modifier.fillMaxSize()) {
+                                    val _tick = frameTick
+                                    drawFullMap(level, carState)
+                                }
+                            }
+
+                            if (level.landmarks.isNotEmpty()) {
+                                Column(
+                                    modifier = Modifier.weight(0.95f).fillMaxHeight(),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Text(
+                                        "HIZLI GİT (IŞINLAN)",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color = CashGold
+                                    )
+                                    LazyColumn(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        items(level.landmarks) { lm ->
+                                            Surface(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .height(48.dp)
+                                                    .clip(RoundedCornerShape(10.dp))
+                                                    .clickable {
+                                                        carState.x = lm.spawnX
+                                                        carState.y = lm.spawnY
+                                                        carState.angle = lm.spawnAngle
+                                                        carState.vx = 0f
+                                                        carState.vy = 0f
+                                                        carState.angularVel = 0f
+                                                        smoothedCamYaw = lm.spawnAngle
+                                                        vfx.addPopup(lm.spawnX, lm.spawnY, lm.name, lm.colorHex)
+                                                        showFullMap = false
+                                                    },
+                                                color = Color(0xFF192231),
+                                                shape = RoundedCornerShape(10.dp),
+                                                border = BorderStroke(1.dp, Color(lm.colorHex).copy(alpha = 0.55f))
+                                            ) {
+                                                Row(
+                                                    modifier = Modifier.padding(horizontal = 10.dp),
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                                ) {
+                                                    Icon(Icons.Default.LocationOn, null, tint = Color(lm.colorHex), modifier = Modifier.size(18.dp))
+                                                    Text(lm.name, style = MaterialTheme.typography.labelMedium, color = TextPrimary, maxLines = 1)
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
             }
         }
 
-        // PAUSE OVERLAY
         if (isPaused) {
-            OverlayDialogCard(
-                title = stringResource(R.string.hud_pause),
-                subtitle = "${carSpec.name} • ${level.title}"
-            ) {
-                Button(
-                    onClick = { isPaused = false },
-                    colors = ButtonDefaults.buttonColors(containerColor = ParkEmerald, contentColor = CarbonBlack),
-                    modifier = Modifier.fillMaxWidth().height(48.dp)
-                ) {
+            OverlayDialogCard(title = stringResource(R.string.hud_pause), subtitle = "${carSpec.name} • ${level.title}") {
+                Button(onClick = { isPaused = false }, colors = ButtonDefaults.buttonColors(containerColor = ParkEmerald, contentColor = CarbonBlack), modifier = Modifier.fillMaxWidth().height(48.dp)) {
                     Text(stringResource(R.string.hud_resume), fontWeight = FontWeight.Bold)
                 }
-                OutlinedButton(
-                    onClick = {
-                        isPaused = false
-                        viewModel.restartActiveLevel()
-                    },
-                    modifier = Modifier.fillMaxWidth().height(48.dp)
-                ) {
+                OutlinedButton(onClick = { isPaused = false; viewModel.restartActiveLevel() }, modifier = Modifier.fillMaxWidth().height(48.dp)) {
                     Icon(Icons.Default.Refresh, null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(6.dp))
                     Text(stringResource(R.string.hud_restart))
                 }
-                OutlinedButton(
-                    onClick = onExit,
-                    modifier = Modifier.fillMaxWidth().height(48.dp)
-                ) {
+                OutlinedButton(onClick = onExit, modifier = Modifier.fillMaxWidth().height(48.dp)) {
                     Text(stringResource(R.string.hud_exit_menu))
                 }
             }
         }
 
-        // LEVEL COMPLETE OVERLAY
         if (levelCompleted) {
-            OverlayDialogCard(
-                title = stringResource(R.string.win_title),
-                subtitle = "Süre: ${"%.1f".format(telemetry.elapsedTime)} sn • Çarpışma: ${telemetry.collisionCount}"
-            ) {
+            OverlayDialogCard(title = stringResource(R.string.win_title), subtitle = "Süre: ${"%.1f".format(telemetry.elapsedTime)} sn • Çarpışma: ${telemetry.collisionCount}") {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     repeat(3) { idx ->
-                        Icon(
-                            Icons.Default.Star,
-                            contentDescription = null,
-                            tint = if (idx < earnedStars) CashGold else TextMuted,
-                            modifier = Modifier.size(38.dp)
-                        )
+                        Icon(Icons.Default.Star, null, tint = if (idx < earnedStars) CashGold else TextMuted, modifier = Modifier.size(34.dp))
                     }
                 }
-                Text(
-                    "+${formatCash(sessionRewardCash)}",
-                    style = MaterialTheme.typography.headlineMedium,
-                    color = CashGold
-                )
+                Text("+${formatCash(sessionRewardCash)}", style = MaterialTheme.typography.headlineMedium, color = CashGold)
                 if (level.id < 10) {
-                    Button(
-                        onClick = { onNextLevel(level.id + 1) },
-                        colors = ButtonDefaults.buttonColors(containerColor = ParkEmerald, contentColor = CarbonBlack),
-                        modifier = Modifier.fillMaxWidth().height(48.dp)
-                    ) {
+                    Button(onClick = { onNextLevel(level.id + 1) }, colors = ButtonDefaults.buttonColors(containerColor = ParkEmerald, contentColor = CarbonBlack), modifier = Modifier.fillMaxWidth().height(48.dp)) {
                         Text(stringResource(R.string.hud_next_level), fontWeight = FontWeight.Bold)
                     }
                 }
-                OutlinedButton(
-                    onClick = { viewModel.restartActiveLevel() },
-                    modifier = Modifier.fillMaxWidth().height(48.dp)
-                ) {
+                OutlinedButton(onClick = { viewModel.restartActiveLevel() }, modifier = Modifier.fillMaxWidth().height(48.dp)) {
                     Text(stringResource(R.string.hud_restart))
                 }
-                OutlinedButton(
-                    onClick = onExit,
-                    modifier = Modifier.fillMaxWidth().height(48.dp)
-                ) {
+                OutlinedButton(onClick = onExit, modifier = Modifier.fillMaxWidth().height(48.dp)) {
                     Text(stringResource(R.string.hud_exit_menu))
                 }
             }
         }
 
-        // DRIFT SESSION FINISHED OVERLAY
         if (driftFinished) {
-            OverlayDialogCard(
-                title = stringResource(R.string.drift_done_title),
-                subtitle = "Toplam Skor: ${telemetry.driftBanked + telemetry.driftScore} • Patlama: ${telemetry.backfireCount}"
-            ) {
-                Text(
-                    "+${formatCash(sessionRewardCash)}",
-                    style = MaterialTheme.typography.headlineMedium,
-                    color = CashGold
-                )
-                Button(
-                    onClick = { viewModel.restartActiveLevel() },
-                    colors = ButtonDefaults.buttonColors(containerColor = NitroOrange, contentColor = CarbonBlack),
-                    modifier = Modifier.fillMaxWidth().height(48.dp)
-                ) {
+            OverlayDialogCard(title = stringResource(R.string.drift_done_title), subtitle = "Toplam Skor: ${telemetry.driftBanked + telemetry.driftScore}") {
+                Text("+${formatCash(sessionRewardCash)}", style = MaterialTheme.typography.headlineMedium, color = CashGold)
+                Button(onClick = { viewModel.restartActiveLevel() }, colors = ButtonDefaults.buttonColors(containerColor = NitroOrange, contentColor = CarbonBlack), modifier = Modifier.fillMaxWidth().height(48.dp)) {
                     Text(stringResource(R.string.hud_restart), fontWeight = FontWeight.Bold)
                 }
-                OutlinedButton(
-                    onClick = onExit,
-                    modifier = Modifier.fillMaxWidth().height(48.dp)
-                ) {
+                OutlinedButton(onClick = onExit, modifier = Modifier.fillMaxWidth().height(48.dp)) {
                     Text(stringResource(R.string.hud_exit_menu))
                 }
             }
@@ -776,26 +780,21 @@ private fun OverlayDialogCard(
     subtitle: String,
     content: @Composable () -> Unit
 ) {
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(Color(0xAA05070B)),
-        contentAlignment = Alignment.Center
-    ) {
+    Box(modifier = Modifier.fillMaxSize().background(Color(0xAA05070B)), contentAlignment = Alignment.Center) {
         Surface(
             color = AsphaltCard,
-            shape = RoundedCornerShape(22.dp),
+            shape = RoundedCornerShape(20.dp),
             border = BorderStroke(1.5.dp, NitroOrange.copy(alpha = 0.7f)),
-            modifier = Modifier.padding(24.dp).fillMaxWidth(0.85f)
+            modifier = Modifier.padding(20.dp).width(380.dp)
         ) {
             Column(
-                modifier = Modifier.padding(22.dp),
+                modifier = Modifier.padding(20.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(12.dp)
+                verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 Text(title, style = MaterialTheme.typography.headlineLarge, color = TextPrimary)
                 Text(subtitle, style = MaterialTheme.typography.bodyMedium, color = TextSecondary)
-                Spacer(Modifier.height(4.dp))
+                Spacer(Modifier.height(2.dp))
                 content()
             }
         }

@@ -235,9 +235,9 @@ fun GearSelectorBar(
         shape = RoundedCornerShape(14.dp),
         border = BorderStroke(1.dp, AsphaltBorder)
     ) {
-        Column(
+        Row(
             modifier = Modifier.padding(4.dp),
-            verticalArrangement = Arrangement.spacedBy(4.dp)
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
         ) {
             listOf(Gear.PARK, Gear.REVERSE, Gear.NEUTRAL, Gear.DRIVE).forEach { g ->
                 val selected = g == currentGear
