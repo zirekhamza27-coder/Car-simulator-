@@ -1,0 +1,571 @@
+package com.example.game
+
+import com.example.data.CarSpec
+import com.example.data.CarTuning
+import com.example.data.Gear
+import com.example.data.WeatherMode
+import kotlin.math.PI
+import kotlin.math.abs
+import kotlin.math.atan2
+import kotlin.math.cos
+import kotlin.math.hypot
+import kotlin.math.sin
+import kotlin.random.Random
+
+data class ControlInput(
+    val throttle: Float = 0f,     // 0..1
+    val brake: Float = 0f,        // 0..1
+    val steer: Float = 0f,        // -1..1
+    val handbrake: Boolean = false,
+    val nos: Boolean = false,
+    val revBlast: Boolean = false,
+    val gear: Gear = Gear.DRIVE
+)
+
+data class PlayerCarState(
+    var x: Float = 0f,
+    var y: Float = 0f,
+    var angle: Float = 0f,
+    var vx: Float = 0f,
+    var vy: Float = 0f,
+    var angularVel: Float = 0f,
+    var wheelAngle: Float = 0f,
+    var rpm: Float = 950f,
+    var boostPsi: Float = 0f,
+    var forwardGearNum: Int = 1,
+    var nosAmount: Float = 1f,
+    var fuelAmount: Float = 1f,
+    var health: Float = 1f,
+    var slipAmount: Float = 0f,
+    var exhaustHeat: Float = 0f, // 0..1 makes exhaust tips glow cherry-hot!
+    var brakingVisual: Boolean = false,
+    var reversingVisual: Boolean = false,
+    var prevRearLeftX: Float = 0f,
+    var prevRearLeftY: Float = 0f,
+    var prevRearRightX: Float = 0f,
+    var prevRearRightY: Float = 0f,
+    var hasPrevTirePos: Boolean = false,
+    var prevThrottle: Float = 0f,
+    var backfireCooldown: Float = 0f,
+    var smokeCooldown: Float = 0f,
+    var revBlastTimer: Float = 0f
+) {
+    val speedPx: Float get() = hypot(vx, vy)
+    val speedKmh: Int get() = (speedPx * 0.44f).toInt()
+}
+
+data class PhysicsStepEvents(
+    val backfireTriggered: Boolean = false,
+    val bigBackfire: Boolean = false,
+    val blowOffTriggered: Boolean = false,
+    val collisionStrength: Float = 0f,
+    val hitX: Float = 0f,
+    val hitY: Float = 0f,
+    val speedTrapPassed: Int = 0,
+    val refueled: Boolean = false
+)
+
+object PhysicsEngine {
+
+    /** Returns world-space exhaust tip positions and emission angle for the current car setup. */
+    fun getExhaustTips(
+        car: PlayerCarState,
+        spec: CarSpec,
+        tuning: CarTuning
+    ): List<Triple<Float, Float, Float>> {
+        val cosA = cos(car.angle)
+        val sinA = sin(car.angle)
+        val backAngle = car.angle + PI.toFloat()
+        val halfLen = spec.length * 0.5f + 4f
+        val halfWid = spec.width * 0.5f
+
+        return if (tuning.exhaustType.sideExit) {
+            listOf(
+                Triple(
+                    car.x + cosA * (-halfLen * 0.35f) - sinA * (halfWid + 3f),
+                    car.y + sinA * (-halfLen * 0.35f) + cosA * (halfWid + 3f),
+                    car.angle + (PI * 0.72).toFloat()
+                ),
+                Triple(
+                    car.x + cosA * (-halfLen * 0.35f) + sinA * (halfWid + 3f),
+                    car.y + sinA * (-halfLen * 0.35f) - cosA * (halfWid + 3f),
+                    car.angle - (PI * 0.72).toFloat()
+                )
+            )
+        } else {
+            val offsets = when (tuning.exhaustType.tipCount) {
+                1 -> listOf(halfWid * 0.48f)
+                2 -> listOf(-halfWid * 0.46f, halfWid * 0.46f)
+                else -> listOf(-halfWid * 0.58f, -halfWid * 0.32f, halfWid * 0.32f, halfWid * 0.58f)
+            }
+            offsets.map { lat ->
+                val wx = car.x - cosA * halfLen - sinA * lat
+                val wy = car.y - sinA * halfLen + cosA * lat
+                Triple(wx, wy, backAngle)
+            }
+        }
+    }
+
+    fun stepCar(
+        car: PlayerCarState,
+        input: ControlInput,
+        spec: CarSpec,
+        tuning: CarTuning,
+        level: LevelDef,
+        weather: WeatherMode,
+        vfx: VfxEngine,
+        dt: Float
+    ): PhysicsStepEvents {
+        val clampedDt = dt.coerceIn(0.001f, 0.05f)
+        val cosA = cos(car.angle)
+        val sinA = sin(car.angle)
+
+        // Decompose velocity into car's forward and right axes
+        var vForward = car.vx * cosA + car.vy * sinA
+        var vLateral = -car.vx * sinA + car.vy * cosA
+
+        val maxSpeed = spec.effectiveMaxSpeed(tuning.engineLevel, tuning.turboLevel)
+        val accelBase = spec.effectiveAccel(tuning.engineLevel, tuning.turboLevel)
+        val brakeForce = 390f * (1f + (tuning.brakeLevel - 1) * 0.14f)
+        val rainGripPenalty = if (weather == WeatherMode.RAIN) 0.74f else 1f
+        val gripTuningBonus = 1f + (tuning.handlingLevel - 1) * 0.08f
+        val baseGrip = (spec.baseGrip * gripTuningBonus * rainGripPenalty).coerceIn(0.5f, 1.35f)
+
+        val gear = input.gear
+        var nosFiring = false
+        var backfireFired = false
+        var bigBackfireFired = false
+        var bovFired = false
+
+        // Front wheel visual angle smoothly tracks steering
+        val targetWheelAngle = input.steer * 0.58f
+        car.wheelAngle += (targetWheelAngle - car.wheelAngle) * (clampedDt * 12f).coerceAtMost(1f)
+
+        // Longitudinal force
+        var engineThrottle = input.throttle
+        when (gear) {
+            Gear.PARK -> {
+                vForward *= (1f - clampedDt * 11f).coerceAtLeast(0f)
+                vLateral *= (1f - clampedDt * 11f).coerceAtLeast(0f)
+                if (abs(vForward) < 4f) vForward = 0f
+                car.brakingVisual = true
+                car.reversingVisual = false
+            }
+            Gear.NEUTRAL -> {
+                if (input.brake > 0f) {
+                    val dec = brakeForce * input.brake * clampedDt
+                    vForward = if (vForward > 0f) (vForward - dec).coerceAtLeast(0f) else (vForward + dec).coerceAtMost(0f)
+                }
+                car.brakingVisual = input.brake > 0.05f
+                car.reversingVisual = false
+            }
+            Gear.DRIVE -> {
+                val thrust = accelBase * input.throttle
+                vForward += thrust * clampedDt
+                if (input.nos && car.nosAmount > 0.02f && input.throttle > 0.1f) {
+                    nosFiring = true
+                    vForward += (accelBase * 0.92f) * clampedDt
+                    val drainRate = 0.24f / (1f + (tuning.nosLevel - 1) * 0.22f)
+                    car.nosAmount = (car.nosAmount - drainRate * clampedDt).coerceAtLeast(0f)
+                } else {
+                    car.nosAmount = (car.nosAmount + 0.035f * clampedDt).coerceAtMost(1f)
+                }
+
+                if (input.brake > 0.01f) {
+                    if (vForward > 10f) {
+                        vForward = (vForward - brakeForce * input.brake * clampedDt).coerceAtLeast(0f)
+                    } else {
+                        // Gentle brake-to-hold at zero
+                        vForward = (vForward - brakeForce * 0.4f * clampedDt).coerceAtLeast(0f)
+                    }
+                }
+                car.brakingVisual = input.brake > 0.05f || input.handbrake
+                car.reversingVisual = false
+            }
+            Gear.REVERSE -> {
+                val revSpeedLimit = maxSpeed * 0.34f
+                val revThrust = accelBase * 0.58f * input.throttle
+                vForward = (vForward - revThrust * clampedDt).coerceAtLeast(-revSpeedLimit)
+                if (input.brake > 0.01f) {
+                    if (vForward < -5f) {
+                        vForward = (vForward + brakeForce * input.brake * clampedDt).coerceAtMost(0f)
+                    } else {
+                        vForward = (vForward + brakeForce * 0.35f * clampedDt).coerceAtMost(0f)
+                    }
+                }
+                car.brakingVisual = input.brake > 0.05f || input.handbrake
+                car.reversingVisual = true
+            }
+        }
+
+        // Handbrake locks rear tires for juicy drift slides
+        if (input.handbrake) {
+            vForward *= (1f - clampedDt * 1.45f).coerceAtLeast(0f)
+        }
+
+        // Aerodynamic drag & rolling resistance
+        val drag = if (nosFiring) 0.36f else 0.48f
+        vForward *= (1f - drag * clampedDt).coerceAtLeast(0f)
+        if (abs(vForward) < 2.2f && input.throttle < 0.05f) vForward = 0f
+        vForward = vForward.coerceIn(-maxSpeed * 0.35f, maxSpeed * (if (nosFiring) 1.24f else 1f))
+
+        // Steering yaw rate (proportional to speed with low-speed maneuverability)
+        val absFwd = abs(vForward)
+        val speedFactor = (absFwd / 120f).coerceIn(0f, 1f) * (1f - (absFwd / (maxSpeed * 2.1f)).coerceIn(0f, 0.45f))
+        val dirSign = if (vForward >= -1f) 1f else -1f
+        val driftBoostYaw = if (input.handbrake) 1.42f * spec.baseDriftFactor else 1f
+        val targetYaw = input.steer * 2.85f * speedFactor * dirSign * driftBoostYaw
+        car.angularVel += (targetYaw - car.angularVel) * (clampedDt * 9.5f).coerceAtMost(1f)
+        car.angle += car.angularVel * clampedDt
+
+        // Lateral tire grip (lower when handbraking or high-power drifting -> realistic slide!)
+        val driftLateralGrip = when {
+            input.handbrake -> 1.35f * baseGrip / spec.baseDriftFactor
+            abs(input.steer) > 0.65f && absFwd > 190f -> 3.6f * baseGrip / spec.baseDriftFactor
+            else -> 6.8f * baseGrip
+        }
+        // Slight weight-transfer tail whip during drift
+        if (input.handbrake && absFwd > 90f) {
+            vLateral -= input.steer * absFwd * 0.032f * spec.baseDriftFactor
+        }
+        vLateral *= (1f - driftLateralGrip * clampedDt).coerceAtLeast(0f)
+
+        // Convert back to world velocity
+        val newCos = cos(car.angle)
+        val newSin = sin(car.angle)
+        car.vx = vForward * newCos - vLateral * newSin
+        car.vy = vForward * newSin + vLateral * newCos
+
+        // Integrate position
+        car.x += car.vx * clampedDt
+        car.y += car.vy * clampedDt
+
+        // RPM & Automatic Forward Gearbox Simulation
+        val speedNorm = (absFwd / maxSpeed).coerceIn(0f, 1.25f)
+        val prevGearNum = car.forwardGearNum
+        car.forwardGearNum = when {
+            gear != Gear.DRIVE -> 1
+            speedNorm < 0.17f -> 1
+            speedNorm < 0.34f -> 2
+            speedNorm < 0.52f -> 3
+            speedNorm < 0.70f -> 4
+            speedNorm < 0.88f -> 5
+            else -> 6
+        }
+
+        val maxRpm = 8500f
+        val gearBaseRatio = (car.forwardGearNum - 1) * 0.16f
+        val inGearPos = ((speedNorm - gearBaseRatio) / 0.22f).coerceIn(0f, 1f)
+        val desiredRpm = when {
+            input.revBlast -> 7900f + sin(car.revBlastTimer * 48f) * 520f
+            gear == Gear.PARK || gear == Gear.NEUTRAL -> 950f + input.throttle * 7250f
+            nosFiring -> maxRpm * (0.86f + Random.nextFloat() * 0.1f)
+            else -> (1100f + inGearPos * 6900f + input.throttle * 900f).coerceIn(900f, maxRpm)
+        }
+        car.rpm += (desiredRpm - car.rpm) * (clampedDt * 8.5f).coerceAtMost(1f)
+        if (input.revBlast) car.revBlastTimer += clampedDt
+
+        // Turbo boost PSI
+        val turboMaxPsi = 12f + (tuning.turboLevel - 1) * 4.5f
+        val targetPsi = if (input.throttle > 0.35f || nosFiring || input.revBlast) {
+            turboMaxPsi * ((car.rpm / maxRpm).coerceIn(0.15f, 1f)) * (if (nosFiring) 1.25f else 1f)
+        } else 0f
+        car.boostPsi += (targetPsi - car.boostPsi) * (clampedDt * (if (targetPsi > car.boostPsi) 5f else 9f)).coerceAtMost(1f)
+
+        // Fuel consumption (very gentle in Free Roam so players enjoy driving)
+        if (input.throttle > 0.1f && level.mode == com.example.data.GameMode.FREE_ROAM) {
+            car.fuelAmount = (car.fuelAmount - 0.0045f * clampedDt).coerceAtLeast(0.08f)
+        }
+
+        // Slip & Drift VFX calculation
+        val slip = if (absFwd > 55f) {
+            ((abs(vLateral) / 135f) + if (input.handbrake) 0.45f else 0f).coerceIn(0f, 1.3f)
+        } else 0f
+        car.slipAmount = slip
+
+        // Tire rear world positions for skid marks & smoke
+        val rearOffset = -spec.length * 0.34f
+        val sideOffset = spec.width * 0.44f
+        val rlX = car.x + newCos * rearOffset - newSin * sideOffset
+        val rlY = car.y + newSin * rearOffset + newCos * sideOffset
+        val rrX = car.x + newCos * rearOffset + newSin * sideOffset
+        val rrY = car.y + newSin * rearOffset - newCos * sideOffset
+
+        if (slip > 0.24f) {
+            if (car.hasPrevTirePos) {
+                vfx.addSkid(car.prevRearLeftX, car.prevRearLeftY, rlX, rlY, (slip * 0.55f))
+                vfx.addSkid(car.prevRearRightX, car.prevRearRightY, rrX, rrY, (slip * 0.55f))
+            }
+            car.smokeCooldown -= clampedDt
+            if (car.smokeCooldown <= 0f) {
+                vfx.emitTireSmoke(rlX, rlY, car.vx, car.vy, slip)
+                vfx.emitTireSmoke(rrX, rrY, car.vx, car.vy, slip)
+                car.smokeCooldown = 0.032f
+            }
+        }
+        car.prevRearLeftX = rlX
+        car.prevRearLeftY = rlY
+        car.prevRearRightX = rrX
+        car.prevRearRightY = rrY
+        car.hasPrevTirePos = true
+
+        // =====================================================
+        // EXAGGERATED EXHAUST FLAME & POP-AND-BANG ENGINE
+        // =====================================================
+        val tips = getExhaustTips(car, spec, tuning)
+        val flameScale = tuning.exhaustType.flameScale * (0.72f + tuning.backfireLevel * 0.16f)
+        car.backfireCooldown = (car.backfireCooldown - clampedDt).coerceAtLeast(0f)
+
+        val liftedThrottle = car.prevThrottle > 0.45f && input.throttle < 0.2f
+        val upshifted = gear == Gear.DRIVE && car.forwardGearNum > prevGearNum && input.throttle > 0.35f
+
+        if (liftedThrottle && car.rpm > 4200f && car.boostPsi > 3.5f) {
+            bovFired = true
+        }
+
+        if (nosFiring) {
+            car.exhaustHeat = (car.exhaustHeat + clampedDt * 2.6f).coerceAtMost(1f)
+            tips.forEach { (tx, ty, ta) ->
+                vfx.emitContinuousNosFlame(tx, ty, ta, tuning.flamePreset, flameScale * 1.15f)
+            }
+            if (car.backfireCooldown <= 0f) {
+                backfireFired = true
+                bigBackfireFired = true
+                car.backfireCooldown = 0.24f - tuning.backfireLevel * 0.025f
+                tips.forEach { (tx, ty, ta) ->
+                    vfx.emitBackfireBurst(tx, ty, ta, tuning.flamePreset, flameScale * 1.1f, bigGunshot = true)
+                }
+            }
+        } else if (input.revBlast) {
+            // Dedicated EGZOZ PATLAT (Anti-Lag / Gunshot Rev) mode!
+            car.exhaustHeat = (car.exhaustHeat + clampedDt * 3.0f).coerceAtMost(1f)
+            val interval = (0.19f - tuning.backfireLevel * 0.024f).coerceAtLeast(0.065f)
+            if (car.backfireCooldown <= 0f) {
+                backfireFired = true
+                bigBackfireFired = true
+                car.backfireCooldown = interval + Random.nextFloat() * 0.05f
+                tips.forEach { (tx, ty, ta) ->
+                    vfx.emitBackfireBurst(tx, ty, ta, tuning.flamePreset, flameScale * 1.25f, bigGunshot = true)
+                }
+            }
+        } else if ((upshifted && tuning.backfireLevel >= 2) ||
+            (liftedThrottle && car.rpm > (5800f - tuning.backfireLevel * 550f))
+        ) {
+            if (car.backfireCooldown <= 0f) {
+                backfireFired = true
+                bigBackfireFired = tuning.backfireLevel >= 3 || upshifted
+                car.backfireCooldown = 0.14f
+                car.exhaustHeat = (car.exhaustHeat + 0.35f).coerceAtMost(1f)
+                tips.forEach { (tx, ty, ta) ->
+                    vfx.emitBackfireBurst(tx, ty, ta, tuning.flamePreset, flameScale, bigGunshot = bigBackfireFired)
+                }
+            }
+        } else {
+            car.exhaustHeat = (car.exhaustHeat - clampedDt * 0.55f).coerceAtLeast(0f)
+        }
+
+        // Extra crackles on overrun deceleration if backfireLevel is high (4 or 5)
+        if (!nosFiring && !input.revBlast && tuning.backfireLevel >= 4 &&
+            input.throttle < 0.15f && car.rpm > 3500f && car.backfireCooldown <= 0f
+        ) {
+            if (Random.nextFloat() < (tuning.backfireLevel * 0.09f)) {
+                backfireFired = true
+                bigBackfireFired = false
+                car.backfireCooldown = 0.11f + Random.nextFloat() * 0.11f
+                val pick = tips.random()
+                vfx.emitBackfireBurst(pick.first, pick.second, pick.third, tuning.flamePreset, flameScale * 0.9f, bigGunshot = false)
+            }
+        }
+
+        car.prevThrottle = input.throttle
+
+        // =====================================================
+        // COLLISION RESOLUTION (Obstacles & AI Traffic)
+        // =====================================================
+        var collisionStrength = 0f
+        var hitX = car.x
+        var hitY = car.y
+        val carRadius = spec.width * 0.56f
+
+        for (obs in level.obstacles) {
+            if (obs.isDynamicCone) {
+                val dx = obs.cx - car.x
+                val dy = obs.cy - car.y
+                val dist = hypot(dx, dy)
+                if (dist < carRadius + 10f && dist > 0.01f) {
+                    val push = (carRadius + 10f - dist)
+                    val nx = dx / dist
+                    val ny = dy / dist
+                    obs.cx += nx * push * 1.4f
+                    obs.cy += ny * push * 1.4f
+                    obs.vx += car.vx * 1.2f + nx * 160f
+                    obs.vy += car.vy * 1.2f + ny * 160f
+                    collisionStrength = maxOf(collisionStrength, 0.25f)
+                    hitX = obs.cx
+                    hitY = obs.cy
+                }
+                // Move knocked cone
+                obs.cx += obs.vx * clampedDt
+                obs.cy += obs.vy * clampedDt
+                obs.vx *= (1f - clampedDt * 5f).coerceAtLeast(0f)
+                obs.vy *= (1f - clampedDt * 5f).coerceAtLeast(0f)
+                continue
+            }
+
+            if (obs.type == ObstacleType.LAMP_POST) continue // lamp pole base small visual
+
+            // Transform car center into obstacle's local frame for rotated box collision
+            val dx = car.x - obs.cx
+            val dy = car.y - obs.cy
+            val oCos = cos(-obs.angle)
+            val oSin = sin(-obs.angle)
+            val localX = dx * oCos - dy * oSin
+            val localY = dx * oSin + dy * oCos
+
+            val hw = obs.width * 0.5f
+            val hh = obs.height * 0.5f
+            val closestX = localX.coerceIn(-hw, hw)
+            val closestY = localY.coerceIn(-hh, hh)
+            val diffX = localX - closestX
+            val diffY = localY - closestY
+            val distSq = diffX * diffX + diffY * diffY
+            val r = carRadius * 0.96f
+
+            if (distSq < r * r) {
+                val dist = kotlin.math.sqrt(distSq).coerceAtLeast(0.001f)
+                val overlap = r - dist
+                val lnx = if (distSq > 0.001f) diffX / dist else 0f
+                val lny = if (distSq > 0.001f) diffY / dist else 1f
+                // Rotate normal back to world space
+                val wCos = cos(obs.angle)
+                val wSin = sin(obs.angle)
+                val nx = lnx * wCos - lny * wSin
+                val ny = lnx * wSin + lny * wCos
+
+                car.x += nx * overlap
+                car.y += ny * overlap
+                val vn = car.vx * nx + car.vy * ny
+                if (vn < 0f) {
+                    val bounce = -vn * 1.32f
+                    car.vx += nx * bounce
+                    car.vy += ny * bounce
+                    car.vx *= 0.68f
+                    car.vy *= 0.68f
+                    val strength = (abs(vn) / 260f).coerceIn(0.2f, 1.1f)
+                    if (strength > collisionStrength) {
+                        collisionStrength = strength
+                        hitX = car.x - nx * r
+                        hitY = car.y - ny * r
+                    }
+                    car.health = (car.health - strength * 0.045f).coerceAtLeast(0.15f)
+                }
+            }
+        }
+
+        // Traffic car collisions
+        for (tc in level.trafficCars) {
+            val dx = car.x - tc.x
+            val dy = car.y - tc.y
+            val dist = hypot(dx, dy)
+            val minDist = carRadius + tc.width * 0.56f
+            if (dist < minDist && dist > 0.01f) {
+                val nx = dx / dist
+                val ny = dy / dist
+                val overlap = minDist - dist
+                car.x += nx * overlap
+                car.y += ny * overlap
+                val relVn = (car.vx - cos(tc.angle) * tc.speed) * nx + (car.vy - sin(tc.angle) * tc.speed) * ny
+                if (relVn < 0f) {
+                    car.vx -= nx * relVn * 1.25f
+                    car.vy -= ny * relVn * 1.25f
+                    tc.speed *= 0.2f
+                    val strength = (abs(relVn) / 240f).coerceIn(0.25f, 1.0f)
+                    collisionStrength = maxOf(collisionStrength, strength)
+                    hitX = (car.x + tc.x) * 0.5f
+                    hitY = (car.y + tc.y) * 0.5f
+                }
+            }
+        }
+
+        // Speed traps check
+        var trapSpeed = 0
+        for (trap in level.speedTraps) {
+            if (trap.cooldown > 0f) {
+                trap.cooldown -= clampedDt
+                continue
+            }
+            if (abs(car.x - trap.x) < trap.width * 0.5f && abs(car.y - trap.y) < trap.height * 0.5f) {
+                if (car.speedKmh >= 65) {
+                    trapSpeed = car.speedKmh
+                    trap.cooldown = 5f
+                }
+            }
+        }
+
+        // Fuel station zone check
+        var refueled = false
+        for (fz in level.fuelZones) {
+            if (hypot(car.x - fz.x, car.y - fz.y) < fz.radius && car.speedKmh < 12) {
+                if (car.fuelAmount < 0.99f || car.nosAmount < 0.99f) {
+                    car.fuelAmount = (car.fuelAmount + clampedDt * 0.55f).coerceAtMost(1f)
+                    car.nosAmount = (car.nosAmount + clampedDt * 0.85f).coerceAtMost(1f)
+                    refueled = true
+                }
+            }
+        }
+
+        // Keep strictly inside world bounds
+        car.x = car.x.coerceIn(60f, level.worldWidth - 60f)
+        car.y = car.y.coerceIn(60f, level.worldHeight - 60f)
+
+        return PhysicsStepEvents(
+            backfireTriggered = backfireFired,
+            bigBackfire = bigBackfireFired,
+            blowOffTriggered = bovFired,
+            collisionStrength = collisionStrength,
+            hitX = hitX,
+            hitY = hitY,
+            speedTrapPassed = trapSpeed,
+            refueled = refueled
+        )
+    }
+
+    fun updateTraffic(trafficCars: List<TrafficCar>, player: PlayerCarState, dt: Float) {
+        val clampedDt = dt.coerceIn(0.001f, 0.05f)
+        for (tc in trafficCars) {
+            if (tc.path.isEmpty()) continue
+            val wp = tc.path[tc.waypointIdx % tc.path.size]
+            val dx = wp.x - tc.x
+            val dy = wp.y - tc.y
+            val dist = hypot(dx, dy)
+            if (dist < 42f) {
+                tc.waypointIdx = (tc.waypointIdx + 1) % tc.path.size
+            }
+            val desiredAngle = atan2(dy, dx)
+            var angleDiff = desiredAngle - tc.angle
+            while (angleDiff > PI) angleDiff -= (2 * PI).toFloat()
+            while (angleDiff < -PI) angleDiff += (2 * PI).toFloat()
+            tc.angle += angleDiff * (clampedDt * 4.5f).coerceAtMost(1f)
+
+            // Simple player proximity brake
+            val pdx = player.x - tc.x
+            val pdy = player.y - tc.y
+            val pDist = hypot(pdx, pdy)
+            val forwardDot = pdx * cos(tc.angle) + pdy * sin(tc.angle)
+            tc.braking = pDist < 140f && forwardDot > 20f
+
+            val targetSpd = if (tc.braking) 0f else tc.targetSpeed
+            tc.speed += (targetSpd - tc.speed) * (clampedDt * 4f).coerceAtMost(1f)
+            tc.x += cos(tc.angle) * tc.speed * clampedDt
+            tc.y += sin(tc.angle) * tc.speed * clampedDt
+        }
+    }
+
+    /** Normalized angle difference in degrees (0..180), allowing front-or-back park where appropriate. */
+    fun parkingAngleErrorDeg(carAngle: Float, targetAngle: Float): Float {
+        var diff = carAngle - targetAngle
+        while (diff > PI) diff -= (2 * PI).toFloat()
+        while (diff < -PI) diff += (2 * PI).toFloat()
+        return Math.toDegrees(abs(diff).toDouble()).toFloat()
+    }
+}

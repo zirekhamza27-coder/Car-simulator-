@@ -1,0 +1,6 @@
+{
+  "name": "Asfalt Pro",
+  "description": "Çevrimdışı gerçekçi araba park etme, drift, serbest sürüş ve abartılı egzoz alev VFX simülatörü.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

@@ -1,0 +1,36 @@
+<resources>
+    <string name="app_name">Asfalt Pro</string>
+    <string name="offline_badge">ÇEVRİMDIŞI</string>
+    <string name="menu_play_parking">Park Görevleri</string>
+    <string name="menu_play_parking_sub">10 Zorlu Bölüm</string>
+    <string name="menu_play_freeroam">Serbest Sürüş</string>
+    <string name="menu_play_freeroam_sub">Açık Şehir &amp; Trafik</string>
+    <string name="menu_play_drift">Drift Arenası</string>
+    <string name="menu_play_drift_sub">90 Sn Skor Avı</string>
+    <string name="menu_garage">Garaj &amp; Modifiye</string>
+    <string name="menu_garage_sub">Tofaş &amp; 8 Araç</string>
+    <string name="garage_title">GARAJ</string>
+    <string name="garage_test_exhaust">EGZOZ PATLAT</string>
+    <string name="garage_buy">SATIN AL</string>
+    <string name="garage_select">SEÇ</string>
+    <string name="garage_selected">SEÇİLİ</string>
+    <string name="tab_paint">Boya</string>
+    <string name="tab_exhaust">Egzoz</string>
+    <string name="tab_body">Görünüm</string>
+    <string name="tab_neon">Neon</string>
+    <string name="tab_perf">Motor</string>
+    <string name="levels_title">PARK GÖREVLERİ</string>
+    <string name="hud_gas">GAZ</string>
+    <string name="hud_brake">FREN</string>
+    <string name="hud_handbrake">DRİFT</string>
+    <string name="hud_nos">NOS</string>
+    <string name="hud_rev">ALEV</string>
+    <string name="hud_kmh">KM/H</string>
+    <string name="hud_pause">Duraklat</string>
+    <string name="hud_resume">Devam Et</string>
+    <string name="hud_restart">Yeniden Başla</string>
+    <string name="hud_exit_menu">Ana Menü</string>
+    <string name="hud_next_level">Sonraki Bölüm</string>
+    <string name="win_title">MÜKEMMEL PARK!</string>
+    <string name="drift_done_title">DRİFT BİTTİ!</string>
+</resources>
