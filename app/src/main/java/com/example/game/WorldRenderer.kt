@@ -600,7 +600,8 @@ object WorldRenderer {
     fun DrawScope.drawMinimap(
         level: LevelDef,
         car: PlayerCarState,
-        activeCheckpoint: Pair<Float, Float>? = null
+        activeCheckpoint: Pair<Float, Float>? = null,
+        footState: PlayerFootState? = null
     ) {
         val mw = size.width
         val mh = size.height
@@ -667,16 +668,24 @@ object WorldRenderer {
             drawCircle(Color(0xFFFFC400).copy(alpha = 0.8f), radius = 2.4f, center = Offset(tc.x * sx, tc.y * sy))
         }
 
-        // Player dot
+        // Player car marker
         val px = car.x * sx
         val py = car.y * sy
-        drawCircle(Color(0xFFFF6B1A), radius = 5f, center = Offset(px, py))
+        drawCircle(if (footState?.onFoot == true) Color(0xFFFFAB00) else Color(0xFFFF6B1A), radius = 5f, center = Offset(px, py))
         drawLine(
             Color.White,
             Offset(px, py),
             Offset(px + cos(car.angle) * 10f, py + sin(car.angle) * 10f),
             strokeWidth = 2.2f
         )
+
+        // Walking player marker when outside the car
+        if (footState != null && footState.onFoot) {
+            val fx = footState.x * sx
+            val fy = footState.y * sy
+            drawCircle(Color(0xFF00E5FF), radius = 4.6f, center = Offset(fx, fy))
+            drawCircle(Color.White, radius = 4.6f, center = Offset(fx, fy), style = Stroke(1.3f))
+        }
 
         drawRoundRect(
             color = Color(0xFF475C7A),
@@ -690,7 +699,8 @@ object WorldRenderer {
     fun DrawScope.drawFullMap(
         level: LevelDef,
         car: PlayerCarState,
-        activeCheckpoint: Pair<Float, Float>? = null
+        activeCheckpoint: Pair<Float, Float>? = null,
+        footState: PlayerFootState? = null
     ) {
         val mw = size.width
         val mh = size.height
@@ -863,6 +873,14 @@ object WorldRenderer {
             }
             drawPath(arrow, Color(0xFFFF6B1A))
             drawPath(arrow, Color.White, style = Stroke(1.8f))
+        }
+
+        // Walking player marker when outside the car
+        if (footState != null && footState.onFoot) {
+            val fx = footState.x * sx
+            val fy = footState.y * sy
+            drawCircle(Color(0xFF00E5FF), radius = 6.5f, center = Offset(fx, fy))
+            drawCircle(Color.White, radius = 6.5f, center = Offset(fx, fy), style = Stroke(1.6f))
         }
 
         drawRoundRect(

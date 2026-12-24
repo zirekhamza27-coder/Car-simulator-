@@ -25,11 +25,15 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.DirectionsRun
+import androidx.compose.material.icons.automirrored.filled.DirectionsWalk
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.filled.VolumeOff
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
+import androidx.compose.material.icons.filled.DirectionsCar
 import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.Close
@@ -72,6 +76,7 @@ import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
@@ -93,6 +98,7 @@ import com.example.game.GameAudioEngine
 import com.example.game.LevelDef
 import com.example.game.PhysicsEngine
 import com.example.game.PlayerCarState
+import com.example.game.PlayerFootState
 import com.example.game.Renderer3D.render3DWorld
 import com.example.game.VfxEngine
 import androidx.compose.ui.draw.clip
@@ -129,6 +135,9 @@ fun DrivingScreen(
         PlayerCarState(x = level.spawnX, y = level.spawnY, angle = level.spawnAngle)
     }
     val vfx = remember(level.id, level.mode) { VfxEngine() }
+    val footState = remember(level.id, level.mode) { PlayerFootState() }
+    var isOnFoot by remember(level.id, level.mode) { mutableStateOf(false) }
+    var carDistPx by remember(level.id, level.mode) { mutableFloatStateOf(0f) }
 
     val gasDown = remember { mutableStateOf(false) }
     val brakeDown = remember { mutableStateOf(false) }
@@ -138,6 +147,9 @@ fun DrivingScreen(
     val btnLeftDown = remember { mutableStateOf(false) }
     val btnRightDown = remember { mutableStateOf(false) }
     val wheelSteer = remember { mutableFloatStateOf(0f) }
+    val footJoyX = remember { mutableFloatStateOf(0f) }
+    val footJoyY = remember { mutableFloatStateOf(0f) }
+    val runDown = remember { mutableStateOf(false) }
 
     var gear by remember(level.id) { mutableStateOf(Gear.DRIVE) }
     var cameraMode by remember { mutableStateOf(CameraViewMode.CHASE_3D) }
@@ -215,7 +227,7 @@ fun DrivingScreen(
             audioEngine.slipAmount = 0f
             return@LaunchedEffect
         }
-        audioEngine.engineActive = true
+        audioEngine.engineActive = !footState.onFoot
 
         var lastNanos = 0L
         var uiSyncTimer = 0f
@@ -257,47 +269,77 @@ fun DrivingScreen(
                 }
                 prevBlinkOn = blinkNow
 
-                // Cancel cruise control if player presses brake or handbrake
-                if ((brakeDown.value || handbrakeDown.value) && cruiseTargetPx > 0f) {
-                    cruiseTargetPx = 0f
-                }
+                var events = com.example.game.PhysicsStepEvents()
+                if (footState.onFoot) {
+                    PhysicsEngine.stepPlayerOnFoot(
+                        foot = footState,
+                        joyX = footJoyX.floatValue,
+                        joyY = footJoyY.floatValue,
+                        runHeld = runDown.value,
+                        camYaw = smoothedCamYaw,
+                        car = carState,
+                        spec = carSpec,
+                        level = level,
+                        dt = dt
+                    )
+                    PhysicsEngine.updateTraffic(level.trafficCars, carState, dt, sirenOrHighBeam = (strobeOn && sirenOn) || highBeamDown.value)
+                    PhysicsEngine.updateNpcs(level.npcs, carState, dt, honking = hornActive || (strobeOn && sirenOn))
+                    vfx.update(dt, uiState.weatherMode == WeatherMode.RAIN)
 
-                val steer = if (uiState.steeringMode == SteeringMode.WHEEL) {
-                    wheelSteer.floatValue
+                    audioEngine.engineActive = false
+                    audioEngine.rpm = 900f
+                    audioEngine.throttle = 0f
+                    audioEngine.boostPsi = 0f
+                    audioEngine.slipAmount = 0f
+                    audioEngine.nosActive = false
+                    audioEngine.hornActive = hornActive
+                    audioEngine.sirenActive = strobeOn && sirenOn
+                    carDistPx = hypot(footState.x - carState.x, footState.y - carState.y)
                 } else {
-                    (if (btnRightDown.value) 1f else 0f) - (if (btnLeftDown.value) 1f else 0f)
+                    audioEngine.engineActive = true
+                    // Cancel cruise control if player presses brake or handbrake
+                    if ((brakeDown.value || handbrakeDown.value) && cruiseTargetPx > 0f) {
+                        cruiseTargetPx = 0f
+                    }
+
+                    val steer = if (uiState.steeringMode == SteeringMode.WHEEL) {
+                        wheelSteer.floatValue
+                    } else {
+                        (if (btnRightDown.value) 1f else 0f) - (if (btnLeftDown.value) 1f else 0f)
+                    }
+
+                    val input = ControlInput(
+                        throttle = if (gasDown.value) 1f else 0f,
+                        brake = if (brakeDown.value) 1f else 0f,
+                        steer = steer,
+                        handbrake = handbrakeDown.value,
+                        nos = nosDown.value,
+                        revBlast = revBlastDown.value,
+                        gear = gear,
+                        cruiseTargetSpeedPx = cruiseTargetPx
+                    )
+
+                    events = PhysicsEngine.stepCar(carState, input, carSpec, tuning, level, uiState.weatherMode, vfx, dt)
+                    PhysicsEngine.updateTraffic(level.trafficCars, carState, dt, sirenOrHighBeam = (strobeOn && sirenOn) || highBeamDown.value)
+                    PhysicsEngine.updateNpcs(level.npcs, carState, dt, honking = hornActive || (strobeOn && sirenOn))
+                    vfx.update(dt, uiState.weatherMode == WeatherMode.RAIN)
+
+                    // Smooth trailing 3D chase camera yaw
+                    var yawDiff = carState.angle - smoothedCamYaw
+                    while (yawDiff > PI) yawDiff -= (2 * PI).toFloat()
+                    while (yawDiff < -PI) yawDiff += (2 * PI).toFloat()
+                    smoothedCamYaw += yawDiff * (dt * (if (cameraMode == CameraViewMode.HOOD_3D || cameraMode == CameraViewMode.COCKPIT_3D) 14f else 5.8f)).coerceAtMost(1f)
+
+                    audioEngine.rpm = carState.rpm
+                    audioEngine.throttle = input.throttle
+                    audioEngine.boostPsi = carState.boostPsi
+                    audioEngine.slipAmount = carState.slipAmount
+                    audioEngine.nosActive = input.nos && carState.nosAmount > 0.02f && input.throttle > 0.1f
+                    audioEngine.hornActive = hornActive
+                    audioEngine.sirenActive = strobeOn && sirenOn
+                    audioEngine.backfirePower = 0.45f + tuning.backfireLevel * 0.15f
+                    carDistPx = 0f
                 }
-
-                val input = ControlInput(
-                    throttle = if (gasDown.value) 1f else 0f,
-                    brake = if (brakeDown.value) 1f else 0f,
-                    steer = steer,
-                    handbrake = handbrakeDown.value,
-                    nos = nosDown.value,
-                    revBlast = revBlastDown.value,
-                    gear = gear,
-                    cruiseTargetSpeedPx = cruiseTargetPx
-                )
-
-                val events = PhysicsEngine.stepCar(carState, input, carSpec, tuning, level, uiState.weatherMode, vfx, dt)
-                PhysicsEngine.updateTraffic(level.trafficCars, carState, dt, sirenOrHighBeam = (strobeOn && sirenOn) || highBeamDown.value)
-                PhysicsEngine.updateNpcs(level.npcs, carState, dt, honking = hornActive || (strobeOn && sirenOn))
-                vfx.update(dt, uiState.weatherMode == WeatherMode.RAIN)
-
-                // Smooth trailing 3D chase camera yaw
-                var yawDiff = carState.angle - smoothedCamYaw
-                while (yawDiff > PI) yawDiff -= (2 * PI).toFloat()
-                while (yawDiff < -PI) yawDiff += (2 * PI).toFloat()
-                smoothedCamYaw += yawDiff * (dt * (if (cameraMode == CameraViewMode.HOOD_3D || cameraMode == CameraViewMode.COCKPIT_3D) 14f else 5.8f)).coerceAtMost(1f)
-
-                audioEngine.rpm = carState.rpm
-                audioEngine.throttle = input.throttle
-                audioEngine.boostPsi = carState.boostPsi
-                audioEngine.slipAmount = carState.slipAmount
-                audioEngine.nosActive = input.nos && carState.nosAmount > 0.02f && input.throttle > 0.1f
-                audioEngine.hornActive = hornActive
-                audioEngine.sirenActive = strobeOn && sirenOn
-                audioEngine.backfirePower = 0.45f + tuning.backfireLevel * 0.15f
 
                 if (refuelPopupCooldown > 0f) refuelPopupCooldown -= dt
                 if (events.refueled && refuelPopupCooldown <= 0f) {
@@ -306,16 +348,18 @@ fun DrivingScreen(
                 }
 
                 // Active Free-Roam Checkpoint Mission tick
+                val activeX = if (footState.onFoot) footState.x else carState.x
+                val activeY = if (footState.onFoot) footState.y else carState.y
                 if (missionActive && missionWaypoints.isNotEmpty()) {
                     missionTimeLeft -= dt
                     val target = missionWaypoints.getOrNull(missionIndex)
                     if (target != null) {
-                        val d = hypot(carState.x - target.second.first, carState.y - target.second.second)
+                        val d = hypot(activeX - target.second.first, activeY - target.second.second)
                         if (d < 85f) {
                             audioEngine.triggerCheckpointChime()
                             if (missionIndex + 1 >= missionWaypoints.size) {
                                 viewModel.awardSessionCash(missionRewardCash)
-                                vfx.addPopup(carState.x, carState.y, "GÖREV TAMAM! +₺$missionRewardCash", 0xFFFFD54F)
+                                vfx.addPopup(activeX, activeY, "GÖREV TAMAM! +₺$missionRewardCash", 0xFFFFD54F)
                                 audioEngine.triggerWinChime()
                                 showToast("GÖREV TAMAMLANDI! +${formatCash(missionRewardCash)}")
                                 missionActive = false
@@ -323,7 +367,7 @@ fun DrivingScreen(
                             } else {
                                 missionIndex++
                                 missionTimeLeft += 14f
-                                vfx.addPopup(carState.x, carState.y, "NOKTA GEÇİLDİ! +14 SN", 0xFF00E5FF)
+                                vfx.addPopup(activeX, activeY, "NOKTA GEÇİLDİ! +14 SN", 0xFF00E5FF)
                             }
                         }
                     }
@@ -472,7 +516,18 @@ fun DrivingScreen(
 
     Box(modifier = Modifier.fillMaxSize().background(CarbonBlack)) {
         // FULL-SCREEN 3D PERSPECTIVE WORLD CANVAS
-        Canvas(modifier = Modifier.fillMaxSize().testTag("game_canvas")) {
+        Canvas(
+            modifier = Modifier
+                .fillMaxSize()
+                .testTag("game_canvas")
+                .pointerInput(isOnFoot) {
+                    if (isOnFoot) {
+                        detectHorizontalDragGestures { _, dragAmount ->
+                            smoothedCamYaw += dragAmount * 0.0065f
+                        }
+                    }
+                }
+        ) {
             val _tick = frameTick
             render3DWorld(
                 level = level,
@@ -496,7 +551,8 @@ fun DrivingScreen(
                 fogLightsOn = fogLightsOn,
                 highBeamOn = highBeamDown.value,
                 strobeOn = strobeOn,
-                activeCheckpoint = activeMissionCoords
+                activeCheckpoint = activeMissionCoords,
+                footState = footState
             )
         }
 
@@ -659,7 +715,11 @@ fun DrivingScreen(
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.Top) {
                     if (missionActive && missionWaypoints.isNotEmpty()) {
                         val target = missionWaypoints.getOrNull(missionIndex)
-                        val distM = target?.let { hypot(carState.x - it.second.first, carState.y - it.second.second).toInt() } ?: 0
+                        val distM = target?.let {
+                            val mx = if (isOnFoot) footState.x else carState.x
+                            val my = if (isOnFoot) footState.y else carState.y
+                            hypot(mx - it.second.first, my - it.second.second).toInt()
+                        } ?: 0
                         Surface(
                             color = Color(0xDD0C1520),
                             shape = RoundedCornerShape(10.dp),
@@ -713,7 +773,7 @@ fun DrivingScreen(
                     ) {
                         Canvas(modifier = Modifier.size(84.dp)) {
                             val _tick = frameTick
-                            drawMinimap(level, carState, activeMissionCoords)
+                            drawMinimap(level, carState, activeMissionCoords, footState)
                         }
                         Surface(
                             color = Color(0xD80E141E),
@@ -879,71 +939,40 @@ fun DrivingScreen(
                 }
             }
 
-            // BOTTOM LANDSCAPE CONTROLS
-            Row(
-                modifier = Modifier.fillMaxWidth().align(Alignment.BottomCenter),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.Bottom
-            ) {
-                if (uiState.steeringMode == SteeringMode.WHEEL) {
-                    SteeringWheelControl(onSteerChange = { wheelSteer.floatValue = it }, sizeDp = 128.dp)
-                } else {
-                    ButtonSteeringControls(
-                        onLeftChange = { btnLeftDown.value = it },
-                        onRightChange = { btnRightDown.value = it }
-                    )
-                }
-
+            // BOTTOM LANDSCAPE CONTROLS (Driving vs. Walking on foot)
+            if (isOnFoot) {
                 Row(
-                    verticalAlignment = Alignment.Bottom,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    modifier = Modifier.fillMaxWidth().align(Alignment.BottomCenter),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.Bottom
                 ) {
-                    Column(verticalArrangement = Arrangement.spacedBy(6.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                        // Free Roam Checkpoint Race Mission Button
-                        if (level.mode == GameMode.FREE_ROAM && level.landmarks.size >= 4) {
-                            Surface(
-                                modifier = Modifier
-                                    .height(48.dp)
-                                    .clip(RoundedCornerShape(14.dp))
-                                    .clickable {
-                                        if (missionActive) {
-                                            missionActive = false
-                                            missionWaypoints = emptyList()
-                                            showToast("GÖREV İPTAL EDİLDİ")
-                                        } else {
-                                            val chosen = level.landmarks.shuffled().take(5).map {
-                                                it.name to (it.spawnX to it.spawnY)
-                                            }
-                                            missionWaypoints = chosen
-                                            missionIndex = 0
-                                            missionTimeLeft = 45f
-                                            missionRewardCash = 6000
-                                            missionActive = true
-                                            audioEngine.triggerCheckpointChime()
-                                            showToast("YARIŞ BAŞLADI! 5 NOKTA • ₺6.000")
-                                        }
-                                    }
-                                    .testTag("btn_mission"),
-                                color = if (missionActive) Color(0xFF00E5FF).copy(alpha = 0.28f) else Color(0xCC0D1824),
-                                shape = RoundedCornerShape(14.dp),
-                                border = BorderStroke(1.3.dp, Color(0xFF00E5FF).copy(alpha = if (missionActive) 1f else 0.6f))
-                            ) {
-                                Column(
-                                    modifier = Modifier.padding(horizontal = 10.dp),
-                                    horizontalAlignment = Alignment.CenterHorizontally,
-                                    verticalArrangement = Arrangement.Center
-                                ) {
-                                    Icon(Icons.Default.Flag, "Görev", tint = Color(0xFF00E5FF), modifier = Modifier.size(16.dp))
-                                    Text(
-                                        if (missionActive) "İPTAL" else "GÖREV",
-                                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 8.sp, fontWeight = FontWeight.Bold),
-                                        color = TextPrimary
-                                    )
-                                }
-                            }
-                        }
+                    WalkingJoystickControl(
+                        onMoveChange = { x, y ->
+                            footJoyX.floatValue = x
+                            footJoyY.floatValue = y
+                        },
+                        sizeDp = 132.dp
+                    )
 
-                        // Prominent thumb-accessible Horn (KORNA) button
+                    Surface(
+                        color = Color(0xA60C1118),
+                        shape = RoundedCornerShape(50),
+                        border = BorderStroke(1.dp, TurboCyan.copy(alpha = 0.4f)),
+                        modifier = Modifier.padding(bottom = 8.dp)
+                    ) {
+                        Text(
+                            "KAYDIR: KAMERA",
+                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp, fontWeight = FontWeight.Bold),
+                            color = TextSecondary,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp)
+                        )
+                    }
+
+                    Row(
+                        verticalAlignment = Alignment.Bottom,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        // Remote horn button works even while walking outside the car
                         HoldControlButton(
                             onPressedChange = { pressed ->
                                 hornActive = pressed
@@ -952,7 +981,7 @@ fun DrivingScreen(
                                     view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
                                 }
                             },
-                            modifier = Modifier.size(58.dp).testTag("btn_horn"),
+                            modifier = Modifier.size(56.dp).testTag("btn_horn_foot"),
                             color = Color(0xDD2E2307),
                             activeColor = CashGold,
                             borderColor = CashGold,
@@ -961,35 +990,253 @@ fun DrivingScreen(
                             Column(horizontalAlignment = Alignment.CenterHorizontally) {
                                 Icon(
                                     Icons.Default.NotificationsActive,
-                                    contentDescription = "Korna",
+                                    contentDescription = "Uzaktan Korna",
                                     tint = if (isDown) CarbonBlack else CashGold,
-                                    modifier = Modifier.size(22.dp)
+                                    modifier = Modifier.size(20.dp)
                                 )
                                 Text(
-                                    text = stringResource(R.string.hud_horn),
-                                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 8.sp, fontWeight = FontWeight.Bold),
+                                    "KORNA",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 7.5.sp, fontWeight = FontWeight.Bold),
                                     color = if (isDown) CarbonBlack else TextPrimary
                                 )
                             }
                         }
-                    }
 
-                    Column(
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        GearSelectorBar(currentGear = gear, onSelectGear = { gear = it })
-                        CompactTachometerHud(telemetry = telemetry)
+                        // Hold to Sprint (KOŞ)
+                        HoldControlButton(
+                            onPressedChange = { pressed -> runDown.value = pressed },
+                            modifier = Modifier.size(62.dp).testTag("btn_run"),
+                            color = Color(0xDD10202C),
+                            activeColor = TurboCyan,
+                            borderColor = TurboCyan,
+                            shape = RoundedCornerShape(50)
+                        ) { isDown ->
+                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                Icon(
+                                    Icons.AutoMirrored.Filled.DirectionsRun,
+                                    contentDescription = "Koş",
+                                    tint = if (isDown) CarbonBlack else TurboCyan,
+                                    modifier = Modifier.size(24.dp)
+                                )
+                                Text(
+                                    "KOŞ",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 8.5.sp, fontWeight = FontWeight.Bold),
+                                    color = if (isDown) CarbonBlack else TextPrimary
+                                )
+                            }
+                        }
+
+                        // Re-enter car (BİN) button with live distance indicator
+                        val canBoard = carDistPx < 130f
+                        val distMeters = (carDistPx / 12f).toInt().coerceAtLeast(1)
+                        Surface(
+                            modifier = Modifier
+                                .height(58.dp)
+                                .clip(RoundedCornerShape(16.dp))
+                                .clickable {
+                                    if (canBoard) {
+                                        footState.onFoot = false
+                                        isOnFoot = false
+                                        footJoyX.floatValue = 0f
+                                        footJoyY.floatValue = 0f
+                                        runDown.value = false
+                                        smoothedCamYaw = carState.angle
+                                        audioEngine.triggerDoorSound()
+                                        view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                                        showToast("ARABAYA BİNDİN")
+                                    } else {
+                                        showToast("ARABAYA YAKLAŞ (${distMeters}m)")
+                                    }
+                                }
+                                .testTag("btn_enter_car"),
+                            color = if (canBoard) Color(0xDD0B2D1E) else Color(0xCC241C0A),
+                            shape = RoundedCornerShape(16.dp),
+                            border = BorderStroke(1.6.dp, if (canBoard) ParkEmerald else CashGold.copy(alpha = 0.7f))
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(horizontal = 14.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.Center
+                            ) {
+                                Icon(
+                                    Icons.Default.DirectionsCar,
+                                    contentDescription = "Arabaya Bin",
+                                    tint = if (canBoard) ParkEmerald else CashGold,
+                                    modifier = Modifier.size(22.dp)
+                                )
+                                Text(
+                                    if (canBoard) "BİN" else "ARABA ${distMeters}m",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp, fontWeight = FontWeight.Bold),
+                                    color = TextPrimary
+                                )
+                            }
+                        }
                     }
                 }
+            } else {
+                Row(
+                    modifier = Modifier.fillMaxWidth().align(Alignment.BottomCenter),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.Bottom
+                ) {
+                    if (uiState.steeringMode == SteeringMode.WHEEL) {
+                        SteeringWheelControl(onSteerChange = { wheelSteer.floatValue = it }, sizeDp = 128.dp)
+                    } else {
+                        ButtonSteeringControls(
+                            onLeftChange = { btnLeftDown.value = it },
+                            onRightChange = { btnRightDown.value = it }
+                        )
+                    }
 
-                PedalControlsCluster(
-                    onGasChange = { gasDown.value = it },
-                    onBrakeChange = { brakeDown.value = it },
-                    onHandbrakeChange = { handbrakeDown.value = it },
-                    onNosChange = { nosDown.value = it },
-                    onRevBlastChange = { revBlastDown.value = it }
-                )
+                    Row(
+                        verticalAlignment = Alignment.Bottom,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                            // Free Roam Checkpoint Race Mission Button
+                            if (level.mode == GameMode.FREE_ROAM && level.landmarks.size >= 4) {
+                                Surface(
+                                    modifier = Modifier
+                                        .height(48.dp)
+                                        .clip(RoundedCornerShape(14.dp))
+                                        .clickable {
+                                            if (missionActive) {
+                                                missionActive = false
+                                                missionWaypoints = emptyList()
+                                                showToast("GÖREV İPTAL EDİLDİ")
+                                            } else {
+                                                val chosen = level.landmarks.shuffled().take(5).map {
+                                                    it.name to (it.spawnX to it.spawnY)
+                                                }
+                                                missionWaypoints = chosen
+                                                missionIndex = 0
+                                                missionTimeLeft = 45f
+                                                missionRewardCash = 6000
+                                                missionActive = true
+                                                audioEngine.triggerCheckpointChime()
+                                                showToast("YARIŞ BAŞLADI! 5 NOKTA • ₺6.000")
+                                            }
+                                        }
+                                        .testTag("btn_mission"),
+                                    color = if (missionActive) Color(0xFF00E5FF).copy(alpha = 0.28f) else Color(0xCC0D1824),
+                                    shape = RoundedCornerShape(14.dp),
+                                    border = BorderStroke(1.3.dp, Color(0xFF00E5FF).copy(alpha = if (missionActive) 1f else 0.6f))
+                                ) {
+                                    Column(
+                                        modifier = Modifier.padding(horizontal = 10.dp),
+                                        horizontalAlignment = Alignment.CenterHorizontally,
+                                        verticalArrangement = Arrangement.Center
+                                    ) {
+                                        Icon(Icons.Default.Flag, "Görev", tint = Color(0xFF00E5FF), modifier = Modifier.size(16.dp))
+                                        Text(
+                                            if (missionActive) "İPTAL" else "GÖREV",
+                                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 8.sp, fontWeight = FontWeight.Bold),
+                                            color = TextPrimary
+                                        )
+                                    }
+                                }
+                            }
+
+                            // Exit car (İN) button beside horn
+                            Surface(
+                                modifier = Modifier
+                                    .size(50.dp)
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .clickable {
+                                        if (carState.speedKmh <= 38) {
+                                            carState.vx = 0f
+                                            carState.vy = 0f
+                                            carState.angularVel = 0f
+                                            gasDown.value = false
+                                            brakeDown.value = false
+                                            handbrakeDown.value = false
+                                            nosDown.value = false
+                                            revBlastDown.value = false
+                                            btnLeftDown.value = false
+                                            btnRightDown.value = false
+                                            wheelSteer.floatValue = 0f
+                                            cruiseTargetPx = 0f
+                                            PhysicsEngine.spawnPlayerAtDoor(footState, carState, carSpec)
+                                            isOnFoot = true
+                                            smoothedCamYaw = carState.angle + 0.55f
+                                            audioEngine.triggerDoorSound()
+                                            view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                                            showToast("ARABADAN İNDİN")
+                                        } else {
+                                            showToast("İNMEK İÇİN YAVAŞLA!")
+                                        }
+                                    }
+                                    .testTag("btn_exit_car"),
+                                color = Color(0xDD10261D),
+                                shape = RoundedCornerShape(14.dp),
+                                border = BorderStroke(1.3.dp, ParkEmerald.copy(alpha = 0.85f))
+                            ) {
+                                Column(
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.Center
+                                ) {
+                                    Icon(
+                                        Icons.AutoMirrored.Filled.DirectionsWalk,
+                                        contentDescription = "Arabadan İn",
+                                        tint = ParkEmerald,
+                                        modifier = Modifier.size(19.dp)
+                                    )
+                                    Text(
+                                        "İN",
+                                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 8.5.sp, fontWeight = FontWeight.Bold),
+                                        color = TextPrimary
+                                    )
+                                }
+                            }
+
+                            // Prominent thumb-accessible Horn (KORNA) button
+                            HoldControlButton(
+                                onPressedChange = { pressed ->
+                                    hornActive = pressed
+                                    if (pressed) {
+                                        audioEngine.triggerHornBurst(0.28f)
+                                        view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                                    }
+                                },
+                                modifier = Modifier.size(58.dp).testTag("btn_horn"),
+                                color = Color(0xDD2E2307),
+                                activeColor = CashGold,
+                                borderColor = CashGold,
+                                shape = RoundedCornerShape(50)
+                            ) { isDown ->
+                                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                    Icon(
+                                        Icons.Default.NotificationsActive,
+                                        contentDescription = "Korna",
+                                        tint = if (isDown) CarbonBlack else CashGold,
+                                        modifier = Modifier.size(22.dp)
+                                    )
+                                    Text(
+                                        text = stringResource(R.string.hud_horn),
+                                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 8.sp, fontWeight = FontWeight.Bold),
+                                        color = if (isDown) CarbonBlack else TextPrimary
+                                    )
+                                }
+                            }
+                        }
+
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            GearSelectorBar(currentGear = gear, onSelectGear = { gear = it })
+                            CompactTachometerHud(telemetry = telemetry)
+                        }
+                    }
+
+                    PedalControlsCluster(
+                        onGasChange = { gasDown.value = it },
+                        onBrakeChange = { brakeDown.value = it },
+                        onHandbrakeChange = { handbrakeDown.value = it },
+                        onNosChange = { nosDown.value = it },
+                        onRevBlastChange = { revBlastDown.value = it }
+                    )
+                }
             }
         }
         } // end if (!photoMode)
@@ -1220,7 +1467,7 @@ fun DrivingScreen(
                             Box(modifier = Modifier.weight(1.65f).fillMaxHeight()) {
                                 Canvas(modifier = Modifier.fillMaxSize()) {
                                     val _tick = frameTick
-                                    drawFullMap(level, carState, activeMissionCoords)
+                                    drawFullMap(level, carState, activeMissionCoords, footState)
                                 }
                             }
 
@@ -1248,6 +1495,11 @@ fun DrivingScreen(
                                                         carState.vx = 0f
                                                         carState.vy = 0f
                                                         carState.angularVel = 0f
+                                                        footState.onFoot = false
+                                                        isOnFoot = false
+                                                        footJoyX.floatValue = 0f
+                                                        footJoyY.floatValue = 0f
+                                                        runDown.value = false
                                                         smoothedCamYaw = lm.spawnAngle
                                                         vfx.addPopup(lm.spawnX, lm.spawnY, lm.name, lm.colorHex)
                                                         showFullMap = false

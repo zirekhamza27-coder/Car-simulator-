@@ -44,6 +44,7 @@ class GameAudioEngine {
     @Volatile private var hornBurstSamplesLeft: Int = 0
     @Volatile private var blinkerTickSamplesLeft: Int = 0
     @Volatile private var blinkerTickFreq: Float = 1280f
+    @Volatile private var doorSamplesLeft: Int = 0
 
     fun start() {
         if (running) return
@@ -220,6 +221,17 @@ class GameAudioEngine {
                         blinkerTickSamplesLeft--
                     }
 
+                    // Car door open/close metallic latch + low thud
+                    if (doorSamplesLeft > 0) {
+                        val total = (sampleRate * 0.17f).toInt()
+                        val t = (total - doorSamplesLeft).toFloat() / total.toFloat()
+                        val env = ((1f - t) * (1f - t)).coerceIn(0f, 1f)
+                        val thud = sin(t * twoPi * 95.0).toFloat() * env * 0.36f
+                        val latch = if (t < 0.18f) (Random.nextFloat() * 2f - 1f) * 0.22f * (1f - t / 0.18f) else 0f
+                        sample += thud + latch
+                        doorSamplesLeft--
+                    }
+
                     // Parking sensor beep
                     if (sensorBeepSamplesLeft > 0) {
                         sample += sin(sensorBeepSamplesLeft * twoPi * sensorBeepFreq / sampleRate).toFloat() * 0.08f
@@ -305,6 +317,10 @@ class GameAudioEngine {
 
     fun triggerCheckpointChime() {
         checkpointChimeSamplesLeft = (sampleRate * 0.28f).toInt()
+    }
+
+    fun triggerDoorSound() {
+        doorSamplesLeft = (sampleRate * 0.17f).toInt()
     }
 
     fun triggerWinChime() {

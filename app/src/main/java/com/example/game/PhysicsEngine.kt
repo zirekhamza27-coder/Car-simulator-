@@ -55,6 +55,16 @@ data class PlayerCarState(
     val speedKmh: Int get() = (speedPx * 0.44f).toInt()
 }
 
+data class PlayerFootState(
+    var onFoot: Boolean = false,
+    var x: Float = 0f,
+    var y: Float = 0f,
+    var angle: Float = 0f,
+    var walkPhase: Float = 0f,
+    var isMoving: Boolean = false,
+    var isRunning: Boolean = false
+)
+
 data class PhysicsStepEvents(
     val backfireTriggered: Boolean = false,
     val bigBackfire: Boolean = false,
@@ -684,6 +694,104 @@ object PhysicsEngine {
                 npc.scaredTimer = (npc.scaredTimer - clampedDt).coerceAtLeast(0f)
             }
         }
+    }
+
+    /** Places the walking character right beside the driver's left door. */
+    fun spawnPlayerAtDoor(foot: PlayerFootState, car: PlayerCarState, spec: CarSpec) {
+        val sideDist = spec.width * 0.5f + 18f
+        val doorX = car.x + sin(car.angle) * sideDist
+        val doorY = car.y - cos(car.angle) * sideDist
+        foot.x = doorX
+        foot.y = doorY
+        foot.angle = car.angle
+        foot.walkPhase = 0f
+        foot.isMoving = false
+        foot.isRunning = false
+        foot.onFoot = true
+    }
+
+    /** Updates camera-relative 3D walking/running movement with obstacle & car collision. */
+    fun stepPlayerOnFoot(
+        foot: PlayerFootState,
+        joyX: Float,   // -1..1 (right positive)
+        joyY: Float,   // -1..1 (forward positive)
+        runHeld: Boolean,
+        camYaw: Float,
+        car: PlayerCarState,
+        spec: CarSpec,
+        level: LevelDef,
+        dt: Float
+    ) {
+        val clampedDt = dt.coerceIn(0.001f, 0.05f)
+        val mag = hypot(joyX, joyY).coerceIn(0f, 1f)
+        if (mag > 0.12f) {
+            val fx = cos(camYaw)
+            val fz = sin(camYaw)
+            val rx = -fz
+            val rz = fx
+            val dirX = fx * joyY + rx * joyX
+            val dirZ = fz * joyY + rz * joyX
+            val dirLen = hypot(dirX, dirZ).coerceAtLeast(0.001f)
+            val nx = dirX / dirLen
+            val nz = dirZ / dirLen
+            val speed = if (runHeld) 178f else 108f
+            foot.x += nx * speed * mag * clampedDt
+            foot.y += nz * speed * mag * clampedDt
+            val targetAngle = atan2(nz, nx)
+            var diff = targetAngle - foot.angle
+            while (diff > PI) diff -= (2 * PI).toFloat()
+            while (diff < -PI) diff += (2 * PI).toFloat()
+            foot.angle += diff * (clampedDt * 12f).coerceAtMost(1f)
+            foot.walkPhase += clampedDt * (if (runHeld) 14f else 9.5f) * mag
+            foot.isMoving = true
+            foot.isRunning = runHeld
+        } else {
+            foot.isMoving = false
+            foot.isRunning = false
+        }
+
+        // Prevent walking through player's own parked car
+        val carDx = foot.x - car.x
+        val carDy = foot.y - car.y
+        val carDist = hypot(carDx, carDy)
+        val minCarDist = spec.width * 0.62f + 9f
+        if (carDist < minCarDist && carDist > 0.01f) {
+            val push = minCarDist - carDist
+            foot.x += (carDx / carDist) * push
+            foot.y += (carDy / carDist) * push
+        }
+
+        // Solid building / wall collision so character walks cleanly on streets
+        val footR = 11f
+        for (obs in level.obstacles) {
+            if (obs.type != ObstacleType.BUILDING && obs.type != ObstacleType.WALL && obs.type != ObstacleType.PARKED_CAR) continue
+            val dx = foot.x - obs.cx
+            val dy = foot.y - obs.cy
+            val oCos = cos(-obs.angle)
+            val oSin = sin(-obs.angle)
+            val lx = dx * oCos - dy * oSin
+            val ly = dx * oSin + dy * oCos
+            val hw = obs.width * 0.5f
+            val hh = obs.height * 0.5f
+            val cx = lx.coerceIn(-hw, hw)
+            val cy = ly.coerceIn(-hh, hh)
+            val ddx = lx - cx
+            val ddy = ly - cy
+            val dSq = ddx * ddx + ddy * ddy
+            if (dSq < footR * footR && dSq > 0.0001f) {
+                val d = kotlin.math.sqrt(dSq)
+                val overlap = footR - d
+                val wCos = cos(obs.angle)
+                val wSin = sin(obs.angle)
+                val nx = (ddx / d) * wCos - (ddy / d) * wSin
+                val ny = (ddx / d) * wSin + (ddy / d) * wCos
+                foot.x += nx * overlap
+                foot.y += ny * overlap
+            }
+        }
+
+        foot.x = foot.x.coerceIn(50f, level.worldWidth - 50f)
+        foot.y = foot.y.coerceIn(50f, level.worldHeight - 50f)
     }
 
     /** Normalized angle difference in degrees (0..180), allowing front-or-back park where appropriate. */

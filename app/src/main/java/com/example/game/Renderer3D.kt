@@ -164,8 +164,10 @@ object Renderer3D {
         fogLightsOn: Boolean = false,
         highBeamOn: Boolean = false,
         strobeOn: Boolean = false,
-        activeCheckpoint: Pair<Float, Float>? = null
+        activeCheckpoint: Pair<Float, Float>? = null,
+        footState: PlayerFootState? = null
     ) {
+        val isOnFoot = footState != null && footState.onFoot
         val isUltra = graphicsQuality == GraphicsQuality.ULTRA
         val isNight = timeOfDay == TimeOfDay.NIGHT
         val isSunset = timeOfDay == TimeOfDay.SUNSET
@@ -184,46 +186,66 @@ object Renderer3D {
         val syOff = if (shakeAmp > 0.1f) (Random.nextFloat() * 2f - 1f) * shakeAmp else 0f
 
         val speedZoomOut = (car.speedKmh / 280f) * 28f
+        val focusX: Float
+        val focusZ: Float
         val camDist: Float
         val camHeight: Float
         val camPitch: Float
         val fovFactor: Float
 
-        when (cameraMode) {
-            CameraViewMode.CHASE_3D -> {
-                camDist = 148f + speedZoomOut
-                camHeight = 56f + speedZoomOut * 0.18f
-                camPitch = 0.21f
-                fovFactor = 0.90f
-            }
-            CameraViewMode.FAR_3D -> {
-                camDist = 235f + speedZoomOut
-                camHeight = 96f
-                camPitch = 0.28f
-                fovFactor = 0.86f
-            }
-            CameraViewMode.HOOD_3D -> {
-                camDist = -22f
-                camHeight = 29f
-                camPitch = 0.08f
-                fovFactor = 0.95f
-            }
-            CameraViewMode.COCKPIT_3D -> {
-                camDist = 4f
-                camHeight = 32f
-                camPitch = 0.06f
-                fovFactor = 0.92f
-            }
-            CameraViewMode.TOP_DOWN -> {
-                camDist = 90f
-                camHeight = 360f
+        if (isOnFoot && footState != null) {
+            focusX = footState.x
+            focusZ = footState.y
+            if (cameraMode == CameraViewMode.TOP_DOWN) {
+                camDist = 60f
+                camHeight = 290f
                 camPitch = 1.24f
                 fovFactor = 0.92f
+            } else {
+                camDist = 96f
+                camHeight = 46f
+                camPitch = 0.25f
+                fovFactor = 0.92f
+            }
+        } else {
+            focusX = car.x
+            focusZ = car.y
+            when (cameraMode) {
+                CameraViewMode.CHASE_3D -> {
+                    camDist = 148f + speedZoomOut
+                    camHeight = 56f + speedZoomOut * 0.18f
+                    camPitch = 0.21f
+                    fovFactor = 0.90f
+                }
+                CameraViewMode.FAR_3D -> {
+                    camDist = 235f + speedZoomOut
+                    camHeight = 96f
+                    camPitch = 0.28f
+                    fovFactor = 0.86f
+                }
+                CameraViewMode.HOOD_3D -> {
+                    camDist = -22f
+                    camHeight = 29f
+                    camPitch = 0.08f
+                    fovFactor = 0.95f
+                }
+                CameraViewMode.COCKPIT_3D -> {
+                    camDist = 4f
+                    camHeight = 32f
+                    camPitch = 0.06f
+                    fovFactor = 0.92f
+                }
+                CameraViewMode.TOP_DOWN -> {
+                    camDist = 90f
+                    camHeight = 360f
+                    camPitch = 1.24f
+                    fovFactor = 0.92f
+                }
             }
         }
 
-        val camX = car.x - cos(smoothedCamYaw) * camDist + sxOff
-        val camZ = car.y - sin(smoothedCamYaw) * camDist
+        val camX = focusX - cos(smoothedCamYaw) * camDist + sxOff
+        val camZ = focusZ - sin(smoothedCamYaw) * camDist
         val camY = camHeight + syOff
         val focal = maxOf(size.width, size.height) * fovFactor * 0.68f
         val cam = Camera(camX, camY, camZ, smoothedCamYaw, camPitch, focal, size.width * 0.5f, size.height * 0.5f)
@@ -563,8 +585,20 @@ object Renderer3D {
             })
         }
 
-        // Player Car (skipped in HOOD_3D / COCKPIT_3D so interior/hood view stays crystal clear!)
-        if (cameraMode != CameraViewMode.HOOD_3D && cameraMode != CameraViewMode.COCKPIT_3D) {
+        // Pulsing green door boarding ring when walking close to the car
+        if (isOnFoot && footState != null) {
+            val dCar = hypot(footState.x - car.x, footState.y - car.y)
+            if (dCar < 130f) {
+                val doorDist = spec.width * 0.5f + 16f
+                val dxDoor = car.x + sin(car.angle) * doorDist
+                val dzDoor = car.y - cos(car.angle) * doorDist
+                val pulseR = 16f + sin(pulseTime * 6f) * 3f
+                draw3DGroundRing(cam, dxDoor, dzDoor, pulseR, Color(0xFF00E676), 1.4f)
+            }
+        }
+
+        // Player Car (always rendered when on foot; skipped in HOOD_3D / COCKPIT_3D while driving!)
+        if (isOnFoot || (cameraMode != CameraViewMode.HOOD_3D && cameraMode != CameraViewMode.COCKPIT_3D)) {
             val pdx = car.x - cam.x
             val pdz = car.y - cam.z
             queue.add(DepthItem(pdx * pdx + pdz * pdz) {
@@ -602,6 +636,15 @@ object Renderer3D {
                     caliperColor = tuning.caliperColor,
                     rimColor = rimColorFor(tuning.rimStyle)
                 )
+            })
+        }
+
+        // Walking Player Character in 3D when outside the car
+        if (isOnFoot && footState != null) {
+            val fdx = footState.x - cam.x
+            val fdz = footState.y - cam.z
+            queue.add(DepthItem(fdx * fdx + fdz * fdz) {
+                draw3DPlayerCharacter(cam, footState, isNight, pulseTime)
             })
         }
 
@@ -666,8 +709,8 @@ object Renderer3D {
             drawIntoCanvas { c -> c.nativeCanvas.drawText(pop.text, p.x, p.y, popupPaint) }
         }
 
-        // 11. Subtle Hood / Interior Cockpit Overlay
-        if (cameraMode == CameraViewMode.HOOD_3D) {
+        // 11. Subtle Hood / Interior Cockpit Overlay (only when inside the car!)
+        if (!isOnFoot && cameraMode == CameraViewMode.HOOD_3D) {
             val hoodPath = Path().apply {
                 moveTo(size.width * 0.14f, size.height)
                 lineTo(size.width * 0.24f, size.height * 0.78f)
@@ -684,7 +727,7 @@ object Renderer3D {
                 )
             )
             drawPath(hoodPath, Color.Black.copy(alpha = 0.45f), style = Stroke(2.5f))
-        } else if (cameraMode == CameraViewMode.COCKPIT_3D) {
+        } else if (!isOnFoot && cameraMode == CameraViewMode.COCKPIT_3D) {
             // Paint-matched front hood visible through the windshield
             val hoodPath = Path().apply {
                 moveTo(size.width * 0.22f, size.height * 0.78f)
@@ -1381,6 +1424,52 @@ object Renderer3D {
     }
 
     private fun PedestrianNpc.zSafe(): Float = this.y
+
+    /** Animated 3D Player Character when walking outside the car (with racing jacket, sneakers & subtle ring). */
+    private fun DrawScope.draw3DPlayerCharacter(
+        cam: Camera,
+        foot: PlayerFootState,
+        isNight: Boolean,
+        pulseTime: Float
+    ) {
+        val base = cam.project(foot.x, 0f, foot.y) ?: return
+        val sc = cam.projectScale(foot.x, 16f, foot.y)
+        if (sc <= 0.1f) return
+
+        // Subtle cyan ground ring so player always stands out clearly in traffic
+        draw3DGroundRing(cam, foot.x, foot.y, 11.5f + sin(pulseTime * 3.5f) * 1.2f, Color(0xFF00E5FF).copy(alpha = 0.72f), 0.7f)
+
+        val strideAmt = if (foot.isMoving) (if (foot.isRunning) 7.5f else 5.2f) else 0.5f
+        val stride = sin(foot.walkPhase) * strideAmt
+        val bob = if (foot.isMoving) abs(sin(foot.walkPhase)) * (if (foot.isRunning) 2.8f else 1.4f) else 0f
+        val c = cos(foot.angle)
+        val s = sin(foot.angle)
+        val hip = cam.project(foot.x, 13f + bob, foot.y) ?: return
+        val shoulder = cam.project(foot.x, 26f + bob, foot.y) ?: return
+        val head = cam.project(foot.x, 32.5f + bob, foot.y) ?: return
+        val footL = cam.project(foot.x + c * stride - s * 2.8f, 0.5f, foot.y + s * stride + c * 2.8f) ?: base
+        val footR = cam.project(foot.x - c * stride + s * 2.8f, 0.5f, foot.y - s * stride - c * 2.8f) ?: base
+        val armL = cam.project(foot.x - c * stride * 0.85f - s * 5.2f, 15f + bob, foot.y - s * stride * 0.85f + c * 5.2f) ?: hip
+        val armR = cam.project(foot.x + c * stride * 0.85f + s * 5.2f, 15f + bob, foot.y + s * stride * 0.85f - c * 5.2f) ?: hip
+
+        // Ground shadow
+        drawCircle(Color.Black.copy(alpha = if (isNight) 0.52f else 0.36f), (7.8f * sc).coerceIn(3f, 22f), base)
+        // Jeans & sneakers
+        val legW = (3.8f * sc).coerceIn(1.8f, 11f)
+        drawLine(Color(0xFF1F2A3A), hip, footL, strokeWidth = legW, cap = StrokeCap.Round)
+        drawLine(Color(0xFF1F2A3A), hip, footR, strokeWidth = legW, cap = StrokeCap.Round)
+        drawCircle(Color(0xFFECEFF1), (2.2f * sc).coerceIn(1.4f, 6f), footL)
+        drawCircle(Color(0xFFECEFF1), (2.2f * sc).coerceIn(1.4f, 6f), footR)
+        // Sporty Crimson-Orange Racing Jacket
+        drawLine(Color(0xFFFF5722), hip, shoulder, strokeWidth = (8.4f * sc).coerceIn(3f, 26f), cap = StrokeCap.Round)
+        drawLine(Color(0xFFECEFF1), hip, shoulder, strokeWidth = (2.1f * sc).coerceIn(1f, 6f), cap = StrokeCap.Round)
+        // Arms
+        drawLine(Color(0xFFFF5722), shoulder, armL, strokeWidth = (3.1f * sc).coerceIn(1.4f, 9f), cap = StrokeCap.Round)
+        drawLine(Color(0xFFFF5722), shoulder, armR, strokeWidth = (3.1f * sc).coerceIn(1.4f, 9f), cap = StrokeCap.Round)
+        // Head & dark hair cap
+        drawCircle(Color(0xFFE0B18F), (4.8f * sc).coerceIn(2f, 15f), head)
+        drawCircle(Color(0xFF1E1A18), (4.2f * sc).coerceIn(1.8f, 13f), Offset(head.x, head.y - 1.6f * sc))
+    }
 
     /** True 3D cylindrical wheel renderer (tire tread + sidewall + alloy rim + 5 spokes + steering turn). */
     private fun DrawScope.draw3DWheel(

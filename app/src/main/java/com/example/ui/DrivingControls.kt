@@ -442,3 +442,69 @@ fun QuickHudIconChip(
         )
     }
 }
+
+/** Smooth 360° virtual thumb joystick for walking & sprinting on foot. */
+@Composable
+fun WalkingJoystickControl(
+    onMoveChange: (x: Float, y: Float) -> Unit,
+    modifier: Modifier = Modifier,
+    sizeDp: Dp = 132.dp
+) {
+    var knobX by remember { mutableFloatStateOf(0f) }
+    var knobY by remember { mutableFloatStateOf(0f) }
+
+    Canvas(
+        modifier = modifier
+            .size(sizeDp)
+            .testTag("walk_joystick_control")
+            .pointerInput(Unit) {
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false)
+                    val cx = size.width * 0.5f
+                    val cy = size.height * 0.5f
+                    val maxR = minOf(size.width, size.height).toFloat() * 0.34f
+                    fun updateKnob(pos: Offset) {
+                        val dx = pos.x - cx
+                        val dy = pos.y - cy
+                        val dist = kotlin.math.hypot(dx, dy)
+                        val clamped = if (dist > maxR) maxR / dist else 1f
+                        knobX = dx * clamped
+                        knobY = dy * clamped
+                        onMoveChange(knobX / maxR, -(knobY / maxR))
+                    }
+                    updateKnob(down.position)
+                    try {
+                        while (true) {
+                            val event = awaitPointerEvent(PointerEventPass.Main)
+                            val ptr = event.changes.firstOrNull { it.pressed } ?: break
+                            updateKnob(ptr.position)
+                            ptr.consume()
+                        }
+                    } finally {
+                        knobX = 0f
+                        knobY = 0f
+                        onMoveChange(0f, 0f)
+                    }
+                }
+            }
+    ) {
+        val radius = size.minDimension * 0.44f
+        val center = Offset(size.width * 0.5f, size.height * 0.5f)
+        drawCircle(color = Color(0x9E0B1018), radius = radius, center = center)
+        drawCircle(
+            color = TurboCyan.copy(alpha = 0.55f),
+            radius = radius,
+            center = center,
+            style = Stroke(width = 2.5f)
+        )
+        drawCircle(
+            color = Color.White.copy(alpha = 0.14f),
+            radius = radius * 0.42f,
+            center = center,
+            style = Stroke(width = 1.5f)
+        )
+        val knobPos = Offset(center.x + knobX, center.y + knobY)
+        drawCircle(color = TurboCyan.copy(alpha = 0.85f), radius = radius * 0.36f, center = knobPos)
+        drawCircle(color = Color.White.copy(alpha = 0.65f), radius = radius * 0.36f, center = knobPos, style = Stroke(2f))
+    }
+}
