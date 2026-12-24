@@ -599,7 +599,8 @@ object WorldRenderer {
 
     fun DrawScope.drawMinimap(
         level: LevelDef,
-        car: PlayerCarState
+        car: PlayerCarState,
+        activeCheckpoint: Pair<Float, Float>? = null
     ) {
         val mw = size.width
         val mh = size.height
@@ -655,6 +656,12 @@ object WorldRenderer {
             drawCircle(Color(0xFF00E676), radius = 6f, center = Offset(sp.x * sx, sp.y * sy))
         }
 
+        // Active mission checkpoint marker
+        activeCheckpoint?.let { (cpx, cpy) ->
+            drawCircle(Color(0xFF00E5FF), radius = 6.5f, center = Offset(cpx * sx, cpy * sy))
+            drawCircle(Color(0xFFFFD54F), radius = 3.2f, center = Offset(cpx * sx, cpy * sy))
+        }
+
         // Traffic dots
         for (tc in level.trafficCars) {
             drawCircle(Color(0xFFFFC400).copy(alpha = 0.8f), radius = 2.4f, center = Offset(tc.x * sx, tc.y * sy))
@@ -682,7 +689,8 @@ object WorldRenderer {
     /** Large interactive map renderer showing full Yavuzeli streets, Fırat Nehri, Karapınar Gölü, and landmark names. */
     fun DrawScope.drawFullMap(
         level: LevelDef,
-        car: PlayerCarState
+        car: PlayerCarState,
+        activeCheckpoint: Pair<Float, Float>? = null
     ) {
         val mw = size.width
         val mh = size.height
@@ -768,8 +776,9 @@ object WorldRenderer {
                 val col = when (obs.landmarkKind) {
                     "CLOCK_TOWER" -> Color(0xFFFFC400)
                     "MOSQUE" -> Color(0xFFE6DEC8)
-                    "RUMKALE" -> Color(0xFFD7A86E)
+                    "RUMKALE", "GAZIANTEP_CASTLE" -> Color(0xFFD7A86E)
                     "GOV_HALL" -> Color(0xFFD9C5A3)
+                    "STADIUM" -> Color(0xFFE53935)
                     else -> Color(0xFF475569).copy(alpha = 0.85f)
                 }
                 drawRect(
@@ -829,6 +838,13 @@ object WorldRenderer {
         // Parking target if in Parking Mode
         level.parkingSpot?.let { sp ->
             drawCircle(Color(0xFF00E676), radius = 9f, center = Offset(sp.x * sx, sp.y * sy))
+        }
+
+        // Active mission checkpoint target
+        activeCheckpoint?.let { (cpx, cpy) ->
+            drawCircle(Color(0xFF00E5FF).copy(alpha = 0.45f), radius = 14f, center = Offset(cpx * sx, cpy * sy))
+            drawCircle(Color(0xFF00E5FF), radius = 8f, center = Offset(cpx * sx, cpy * sy))
+            drawCircle(Color(0xFFFFD54F), radius = 4f, center = Offset(cpx * sx, cpy * sy))
         }
 
         // Player arrow

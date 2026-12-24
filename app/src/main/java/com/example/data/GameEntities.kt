@@ -14,7 +14,11 @@ data class PlayerProfileEntity(
     val soundEnabled: Boolean = true,
     val totalDriftScore: Long = 0L,
     val bestDriftSession: Int = 0,
-    val totalBackfires: Int = 0
+    val totalBackfires: Int = 0,
+    val lastDailyClaimDay: Long = 0L,
+    val dailyStreak: Int = 0,
+    val activeMapName: String = FreeRoamMapId.YAVUZELI.name,
+    val graphicsQualityName: String = GraphicsQuality.ULTRA.name
 )
 
 @Entity(tableName = "car_configs")

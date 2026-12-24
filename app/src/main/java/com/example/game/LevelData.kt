@@ -94,6 +94,12 @@ data class TrafficWaypoint(
     val y: Float
 )
 
+enum class DriverSkill {
+    GOOD,
+    NORMAL,
+    BAD
+}
+
 data class TrafficCar(
     var x: Float,
     var y: Float,
@@ -105,7 +111,10 @@ data class TrafficCar(
     var waypointIdx: Int = 1,
     val length: Float = 88f,
     val width: Float = 42f,
-    var braking: Boolean = false
+    var braking: Boolean = false,
+    val driverSkill: DriverSkill = DriverSkill.GOOD,
+    var swervePhase: Float = 0f,
+    var hazardTimer: Float = 0f
 )
 
 data class PedestrianNpc(
@@ -541,16 +550,16 @@ object WorldBuilder {
         )
 
         val traffic = listOf(
-            TrafficCar(1180f, 2170f, 0f, 170f, 185f, 0xFFECEFF1, loopD850, 1),
-            TrafficCar(2780f, 2170f, 0f, 160f, 175f, 0xFF1E88E5, loopD850, 1),
-            TrafficCar(3490f, 1300f, (-PI / 2).toFloat(), 165f, 180f, 0xFF43A047, loopD850, 2),
-            TrafficCar(1760f, 700f, PI.toFloat(), 155f, 170f, 0xFFFFB300, loopD850, 3),
-            TrafficCar(2500f, 2030f, PI.toFloat(), 175f, 190f, 0xFFE53935, loopSouth, 1),
-            TrafficCar(1350f, 3500f, 0f, 160f, 175f, 0xFF8E24AA, loopSouth, 3),
-            TrafficCar(2165f, 1480f, (PI / 2).toFloat(), 180f, 195f, 0xFF546E7A, loopHukumet, 1),
-            TrafficCar(2035f, 2820f, (-PI / 2).toFloat(), 175f, 190f, 0xFFFF7043, loopHukumet, 3),
-            TrafficCar(3490f, 2750f, (PI / 2).toFloat(), 165f, 180f, 0xFFCFD8DC, loopSouth, 3),
-            TrafficCar(710f, 1420f, (PI / 2).toFloat(), 165f, 180f, 0xFF26A69A, loopD850, 0)
+            TrafficCar(1180f, 2170f, 0f, 170f, 185f, 0xFFECEFF1, loopD850, 1, driverSkill = DriverSkill.GOOD),
+            TrafficCar(2780f, 2170f, 0f, 210f, 235f, 0xFF1E88E5, loopD850, 1, driverSkill = DriverSkill.BAD, swervePhase = 1.2f),
+            TrafficCar(3490f, 1300f, (-PI / 2).toFloat(), 165f, 180f, 0xFF43A047, loopD850, 2, driverSkill = DriverSkill.GOOD),
+            TrafficCar(1760f, 700f, PI.toFloat(), 195f, 225f, 0xFFFFB300, loopD850, 3, driverSkill = DriverSkill.BAD, swervePhase = 2.4f),
+            TrafficCar(2500f, 2030f, PI.toFloat(), 175f, 190f, 0xFFE53935, loopSouth, 1, driverSkill = DriverSkill.NORMAL),
+            TrafficCar(1350f, 3500f, 0f, 200f, 240f, 0xFF8E24AA, loopSouth, 3, driverSkill = DriverSkill.BAD, swervePhase = 0.7f),
+            TrafficCar(2165f, 1480f, (PI / 2).toFloat(), 170f, 180f, 0xFF546E7A, loopHukumet, 1, driverSkill = DriverSkill.GOOD),
+            TrafficCar(2035f, 2820f, (-PI / 2).toFloat(), 205f, 235f, 0xFFFF7043, loopHukumet, 3, driverSkill = DriverSkill.BAD, swervePhase = 3.1f),
+            TrafficCar(3490f, 2750f, (PI / 2).toFloat(), 160f, 172f, 0xFFCFD8DC, loopSouth, 3, driverSkill = DriverSkill.GOOD),
+            TrafficCar(710f, 1420f, (PI / 2).toFloat(), 165f, 180f, 0xFF26A69A, loopD850, 0, driverSkill = DriverSkill.NORMAL)
         )
 
         val speedTraps = listOf(
@@ -621,6 +630,207 @@ object WorldBuilder {
             worldHeight = h,
             spawnX = 2100f,
             spawnY = 2360f,
+            spawnAngle = (-PI / 2).toFloat(),
+            roads = roads,
+            obstacles = cloneObstacles(obstacles),
+            trafficCars = traffic,
+            npcs = npcs,
+            speedTraps = speedTraps,
+            fuelZones = fuelZones,
+            driftZones = driftZones,
+            surfaceLines = surfaceBays,
+            waterZones = waterZones,
+            landmarks = landmarks
+        )
+    }
+
+    /** Gaziantep Merkez Haritası: Gaziantep Kalesi, Alleben Göleti, Stadyum, İpekyolu & Bakırcılar Çarşısı */
+    fun buildGaziantepCity(): LevelDef {
+        val w = 4600f
+        val h = 4600f
+        val roads = listOf(
+            // Wide Gaziantep boulevards
+            RoadStrip(w / 2f, 720f, w, 290f, horizontal = true, label = "İpekyolu (D400)"),
+            RoadStrip(w / 2f, 2300f, w, 300f, horizontal = true, label = "Atatürk Bulvarı"),
+            RoadStrip(w / 2f, 3880f, w, 250f, horizontal = true, label = "Üniversite Bulvarı"),
+            // Vertical avenues
+            RoadStrip(720f, h / 2f, 260f, h, horizontal = false, label = "Kavaklık Cd."),
+            RoadStrip(2300f, h / 2f, 290f, h, horizontal = false, label = "Demokrasi Cd."),
+            RoadStrip(3880f, h / 2f, 260f, h, horizontal = false, label = "Sanko - Kale Cd.")
+        )
+
+        val waterZones = listOf(
+            WaterZone(x = 1280f, y = 1320f, width = 620f, height = 430f, label = "Alleben Göleti")
+        )
+
+        val obstacles = mutableListOf<WorldObstacle>()
+        obstacles.addAll(arenaWalls(w, h))
+
+        // Iconic Gaziantep Kalesi (hilltop stone citadel near center-NE!)
+        obstacles += WorldObstacle(
+            x = 2920f, y = 1660f, width = 340f, height = 270f,
+            type = ObstacleType.BUILDING, colorHex = 0xFFB89E7A, heightExtrude = 48f,
+            landmarkKind = "GAZIANTEP_CASTLE"
+        )
+        // Gaziantep Stadyumu (modern red/dark arena!)
+        obstacles += WorldObstacle(
+            x = 3260f, y = 3200f, width = 420f, height = 290f,
+            type = ObstacleType.BUILDING, colorHex = 0xFF2B2D38, heightExtrude = 34f,
+            landmarkKind = "STADIUM"
+        )
+        // Historic Mosque near Bakırcılar Çarşısı
+        obstacles += WorldObstacle(
+            x = 2660f, y = 2720f, width = 240f, height = 200f,
+            type = ObstacleType.BUILDING, colorHex = 0xFFE6DEC8, heightExtrude = 30f,
+            landmarkKind = "MOSQUE"
+        )
+        // Sanko Park Mall & Downtown Towers
+        obstacles += building(3480f, 1280f, 340f, 230f, 0xFF2E435A, 42f)
+        obstacles += building(3460f, 1680f, 260f, 240f, 0xFF3A4E66, 36f)
+        obstacles += building(2660f, 1180f, 280f, 220f, 0xFF4F5D73, 40f)
+        obstacles += building(1900f, 1180f, 220f, 240f, 0xFF3C4959, 44f)
+        obstacles += building(3160f, 2720f, 260f, 200f, 0xFF7D5D48, 28f) // Bakırcılar Çarşısı
+        obstacles += building(3480f, 2700f, 220f, 200f, 0xFF8C6D53, 26f)
+        obstacles += building(2660f, 3420f, 260f, 180f, 0xFF2B3A4A, 22f) // Fuel station canopy
+        obstacles += building(1080f, 2760f, 240f, 220f, 0xFF6B5344, 30f)
+        obstacles += building(1080f, 3140f, 230f, 200f, 0xFF534138, 26f)
+        obstacles += building(1820f, 3460f, 260f, 180f, 0xFF334155, 32f)
+
+        // Clock / Monument plaza near Demokrasi Meydanı
+        obstacles += WorldObstacle(
+            x = 2010f, y = 2010f, width = 76f, height = 76f,
+            type = ObstacleType.BUILDING, colorHex = 0xFFD9C5A3, heightExtrude = 46f,
+            landmarkKind = "CLOCK_TOWER"
+        )
+
+        // Lush trees around Alleben Göleti & Masal / Kavaklık Parkı
+        for ((tx, ty) in listOf(
+            930f to 1080f, 1120f to 1030f, 1340f to 1030f, 1560f to 1060f,
+            930f to 1590f, 1140f to 1610f, 1360f to 1620f, 1580f to 1600f,
+            1880f to 2620f, 1880f to 2780f, 1880f to 2940f, 1740f to 2700f,
+            1740f to 2880f, 1600f to 2640f, 1480f to 3480f, 1320f to 3480f
+        )) {
+            obstacles += tree(tx, ty)
+        }
+
+        // Parked cars near Çarşı & Sanko Park
+        obstacles += parkedCar(3340f, 1940f, 0f, 0xFFD92638)
+        obstacles += parkedCar(3460f, 1940f, 0f, 0xFF0088EE)
+        obstacles += parkedCar(2880f, 2900f, (-PI / 2).toFloat(), 0xFFECEFF1)
+        obstacles += parkedCar(2980f, 2900f, (-PI / 2).toFloat(), 0xFFFF6B1A)
+
+        // Drift cones at Demokrasi / Masal drift pad
+        obstacles += cone(1440f, 2820f); obstacles += cone(1620f, 2820f)
+        obstacles += cone(1440f, 3060f); obstacles += cone(1620f, 3060f)
+
+        // Avenue street lamps
+        for (p in listOf(1080f, 1680f, 2680f, 3280f)) {
+            obstacles += lamp(p, 2125f)
+            obstacles += lamp(p, 2475f)
+            obstacles += lamp(2125f, p)
+            obstacles += lamp(2475f, p)
+        }
+        for (p in listOf(1200f, 2000f, 2800f, 3500f)) {
+            obstacles += lamp(p, 550f)
+        }
+
+        // Traffic loops with GOOD / NORMAL / BAD driver mix!
+        val loopIpek = listOf(
+            TrafficWaypoint(780f, 2380f),
+            TrafficWaypoint(3820f, 2380f),
+            TrafficWaypoint(3820f, 770f),
+            TrafficWaypoint(780f, 770f)
+        )
+        val loopUni = listOf(
+            TrafficWaypoint(3820f, 2220f),
+            TrafficWaypoint(780f, 2220f),
+            TrafficWaypoint(780f, 3820f),
+            TrafficWaypoint(3820f, 3820f)
+        )
+        val loopDemo = listOf(
+            TrafficWaypoint(2370f, 720f),
+            TrafficWaypoint(2370f, 3880f),
+            TrafficWaypoint(2230f, 3880f),
+            TrafficWaypoint(2230f, 720f)
+        )
+
+        val traffic = listOf(
+            TrafficCar(1250f, 2380f, 0f, 180f, 195f, 0xFFECEFF1, loopIpek, 1, driverSkill = DriverSkill.GOOD),
+            TrafficCar(2950f, 2380f, 0f, 230f, 260f, 0xFFE53935, loopIpek, 1, driverSkill = DriverSkill.BAD, swervePhase = 0.8f),
+            TrafficCar(3820f, 1520f, (-PI / 2).toFloat(), 170f, 185f, 0xFF43A047, loopIpek, 2, driverSkill = DriverSkill.GOOD),
+            TrafficCar(2100f, 770f, PI.toFloat(), 240f, 270f, 0xFFFFB300, loopIpek, 3, driverSkill = DriverSkill.BAD, swervePhase = 2.1f),
+            TrafficCar(1450f, 770f, PI.toFloat(), 185f, 200f, 0xFF1E88E5, loopIpek, 3, driverSkill = DriverSkill.NORMAL),
+            TrafficCar(2780f, 2220f, PI.toFloat(), 220f, 250f, 0xFF8E24AA, loopUni, 1, driverSkill = DriverSkill.BAD, swervePhase = 1.6f),
+            TrafficCar(1420f, 3820f, 0f, 175f, 190f, 0xFF546E7A, loopUni, 3, driverSkill = DriverSkill.GOOD),
+            TrafficCar(2370f, 1620f, (PI / 2).toFloat(), 210f, 240f, 0xFFFF7043, loopDemo, 1, driverSkill = DriverSkill.BAD, swervePhase = 3.5f),
+            TrafficCar(2230f, 3100f, (-PI / 2).toFloat(), 165f, 180f, 0xFFCFD8DC, loopDemo, 3, driverSkill = DriverSkill.GOOD),
+            TrafficCar(3820f, 3050f, (PI / 2).toFloat(), 180f, 195f, 0xFF26A69A, loopUni, 3, driverSkill = DriverSkill.NORMAL),
+            TrafficCar(780f, 1580f, (PI / 2).toFloat(), 220f, 245f, 0xFFD81B60, loopIpek, 0, driverSkill = DriverSkill.BAD, swervePhase = 4.2f),
+            TrafficCar(2850f, 3820f, 0f, 170f, 182f, 0xFF7CB342, loopUni, 3, driverSkill = DriverSkill.GOOD)
+        )
+
+        val speedTraps = listOf(
+            SpeedTrap(1760f, 720f, 38f, 270f, "İPEKYOLU RADAR"),
+            SpeedTrap(3120f, 720f, 38f, 270f, "İPEKYOLU RADAR"),
+            SpeedTrap(1680f, 2300f, 38f, 280f, "ATATÜRK RADAR"),
+            SpeedTrap(2300f, 3180f, 270f, 38f, "DEMOKRASİ RADAR")
+        )
+
+        val fuelZones = listOf(
+            FuelZone(2660f, 3260f, 110f)
+        )
+
+        val driftZones = listOf(
+            DriftClipZone(1530f, 2940f, 145f, "MASAL DRİFT"),
+            DriftClipZone(2300f, 2300f, 165f, "DEMOKRASİ MEYDANI")
+        )
+
+        val surfaceBays = listOf(
+            ParkingSpot(3340f, 2050f, 68f, 126f, (-PI / 2).toFloat()),
+            ParkingSpot(3460f, 2050f, 68f, 126f, (-PI / 2).toFloat()),
+            ParkingSpot(2880f, 3020f, 68f, 126f, (-PI / 2).toFloat()),
+            ParkingSpot(2980f, 3020f, 68f, 126f, (-PI / 2).toFloat())
+        )
+
+        val npcs = listOf(
+            PedestrianNpc(2100f, 2110f, 0f, 38f, 0xFFE53935, 0xFF1E293B, path = listOf(TrafficWaypoint(2100f, 2110f), TrafficWaypoint(1320f, 2110f))),
+            PedestrianNpc(2500f, 2110f, 0f, 36f, 0xFF1E88E5, 0xFF263238, path = listOf(TrafficWaypoint(2500f, 2110f), TrafficWaypoint(3380f, 2110f))),
+            PedestrianNpc(2100f, 2490f, 0f, 40f, 0xFF43A047, 0xFF37474F, path = listOf(TrafficWaypoint(2100f, 2490f), TrafficWaypoint(1340f, 2490f))),
+            PedestrianNpc(2500f, 2490f, 0f, 35f, 0xFFFDD835, 0xFF1C2430, path = listOf(TrafficWaypoint(2500f, 2490f), TrafficWaypoint(3380f, 2490f))),
+            PedestrianNpc(2110f, 1620f, 0f, 34f, 0xFFAB47BC, 0xFF263238, path = listOf(TrafficWaypoint(2110f, 1020f), TrafficWaypoint(2110f, 1940f))),
+            PedestrianNpc(2490f, 1340f, 0f, 38f, 0xFFFF7043, 0xFF3E2723, path = listOf(TrafficWaypoint(2490f, 1940f), TrafficWaypoint(2490f, 1020f))),
+            PedestrianNpc(2110f, 2860f, 0f, 36f, 0xFF26A69A, 0xFF1E293B, path = listOf(TrafficWaypoint(2110f, 2560f), TrafficWaypoint(2110f, 3420f))),
+            PedestrianNpc(2490f, 3140f, 0f, 37f, 0xFFEC407A, 0xFF283593, path = listOf(TrafficWaypoint(2490f, 3420f), TrafficWaypoint(2490f, 2560f))),
+            PedestrianNpc(1180f, 1660f, 0f, 30f, 0xFFECEFF1, 0xFF37474F, path = listOf(TrafficWaypoint(960f, 1660f), TrafficWaypoint(1560f, 1660f))),
+            PedestrianNpc(3060f, 1880f, 0f, 33f, 0xFF00D4FF, 0xFF263238, path = listOf(TrafficWaypoint(2800f, 1880f), TrafficWaypoint(3320f, 1880f))),
+            PedestrianNpc(3260f, 3420f, 0f, 35f, 0xFFE53935, 0xFF1E293B, path = listOf(TrafficWaypoint(3020f, 3420f), TrafficWaypoint(3500f, 3420f))),
+            PedestrianNpc(1580f, 3460f, 0f, 31f, 0xFFFFB300, 0xFF3E2723, path = listOf(TrafficWaypoint(1320f, 3460f), TrafficWaypoint(1740f, 3460f)))
+        )
+
+        val landmarks = listOf(
+            MapLandmark("Demokrasi Meydanı", 2300f, 2300f, 2300f, 2580f, (-PI / 2).toFloat(), 0xFFFF6B1A),
+            MapLandmark("Gaziantep Kalesi", 2920f, 1660f, 2920f, 2220f, (-PI / 2).toFloat(), 0xFFD7A86E),
+            MapLandmark("Alleben Göleti", 1280f, 1320f, 1280f, 720f, (PI / 2).toFloat(), 0xFF29B6F6),
+            MapLandmark("Gaziantep Stadyumu", 3260f, 3200f, 3260f, 3820f, (-PI / 2).toFloat(), 0xFFE53935),
+            MapLandmark("Bakırcılar Çarşısı", 3160f, 2720f, 3160f, 2380f, (PI / 2).toFloat(), 0xFFD4AF37),
+            MapLandmark("Merkez Cami", 2660f, 2720f, 2370f, 2720f, 0f, 0xFFE6DEC8),
+            MapLandmark("Masal Parkı", 1740f, 2780f, 2230f, 2780f, PI.toFloat(), 0xFF00E676),
+            MapLandmark("Masal Drift Alanı", 1530f, 2940f, 1530f, 2940f, 0f, 0xFFFF5252),
+            MapLandmark("Akaryakıt / NOS", 2660f, 3260f, 2660f, 3260f, 0f, 0xFF00E676),
+            MapLandmark("İpekyolu (D400)", 2300f, 720f, 1980f, 720f, 0f, 0xFF00D4FF)
+        )
+
+        return LevelDef(
+            id = 101,
+            title = "Gaziantep Merkez",
+            subtitle = "Kale, Alleben Göleti, Stadyum & İpekyolu",
+            mode = GameMode.FREE_ROAM,
+            difficulty = 1,
+            rewardCash = 0,
+            worldWidth = w,
+            worldHeight = h,
+            spawnX = 2300f,
+            spawnY = 2580f,
             spawnAngle = (-PI / 2).toFloat(),
             roads = roads,
             obstacles = cloneObstacles(obstacles),

@@ -14,7 +14,9 @@ import com.example.data.CameraViewMode
 import com.example.data.CarBodyStyle
 import com.example.data.CarSpec
 import com.example.data.CarTuning
+import com.example.data.GraphicsQuality
 import com.example.data.PaintFinish
+import com.example.data.RimStyle
 import com.example.data.SpoilerType
 import com.example.data.TimeOfDay
 import com.example.data.WeatherMode
@@ -136,6 +138,10 @@ object Renderer3D {
         )
     }
 
+    // Reusable buffers to minimize GC churn and sustain smooth 60 FPS
+    private val sharedPolyPath = Path()
+    private val sharedQueue = ArrayList<DepthItem>(160)
+
     fun DrawScope.render3DWorld(
         level: LevelDef,
         car: PlayerCarState,
@@ -153,11 +159,18 @@ object Renderer3D {
         parkingHoldProgress: Float,
         pulseTime: Float,
         smoothedCamYaw: Float,
-        hornActive: Boolean = false
+        hornActive: Boolean = false,
+        graphicsQuality: GraphicsQuality = GraphicsQuality.ULTRA,
+        fogLightsOn: Boolean = false,
+        highBeamOn: Boolean = false,
+        strobeOn: Boolean = false,
+        activeCheckpoint: Pair<Float, Float>? = null
     ) {
+        val isUltra = graphicsQuality == GraphicsQuality.ULTRA
         val isNight = timeOfDay == TimeOfDay.NIGHT
         val isSunset = timeOfDay == TimeOfDay.SUNSET
         val blinkActive = ((pulseTime * 2.5f).toInt() % 2) == 0
+        val strobePhase = ((pulseTime * 9.5f).toInt() % 2) == 0
 
         val fogColor = when {
             isNight -> Color(0xFF0E1626)
@@ -217,8 +230,8 @@ object Renderer3D {
 
         val horizonY = cam.horizonY().coerceIn(-size.height * 0.2f, size.height * 0.72f)
 
-        // 1. High-resolution Sky Dome + Sun / Moon / Stars / Distant City Skyline
-        drawSkyAndSkyline(horizonY, smoothedCamYaw, timeOfDay, weather, fogColor)
+        // 1. High-resolution Sky Dome + Sun / Moon / Stars / Drifting Clouds / Distant Skyline
+        drawSkyAndSkyline(horizonY, smoothedCamYaw, timeOfDay, weather, fogColor, pulseTime, isUltra)
 
         // 2. Ground Plane (below horizon)
         val groundColor = when {
@@ -309,6 +322,27 @@ object Renderer3D {
         for (dz in level.driftZones) {
             draw3DGroundRing(cam, dz.x, dz.y, dz.radius, Color(0xFFFF7A26), 0.35f)
         }
+        // Pulsing 3D mission checkpoint target ring & tall vertical light beacon
+        activeCheckpoint?.let { (cpx, cpy) ->
+            val pulseR = 62f + sin(pulseTime * 6f) * 8f
+            draw3DGroundRing(cam, cpx, cpy, pulseR, Color(0xFF00E5FF), 1.2f)
+            draw3DGroundRing(cam, cpx, cpy, pulseR * 0.68f, Color(0xFFFFD54F), 1.6f)
+            val beaconTop = 175f + sin(pulseTime * 4f) * 18f
+            for (k in 0 until 6) {
+                val a = (k.toFloat() / 6f) * (PI * 2).toFloat() + pulseTime * 0.9f
+                draw3DSegment(
+                    cam,
+                    cpx + cos(a) * 44f, 1f, cpy + sin(a) * 44f,
+                    cpx + cos(a) * 44f, beaconTop, cpy + sin(a) * 44f,
+                    Color(0xFF00E5FF).copy(alpha = 0.65f), 2.8f
+                )
+            }
+            // Overhead diamond indicator
+            cam.project(cpx, 118f + sin(pulseTime * 5f) * 10f, cpy)?.let { dp ->
+                drawCircle(Color(0xFF00E5FF).copy(alpha = 0.3f), 20f, dp)
+                drawCircle(Color(0xFFFFD54F), 8f, dp)
+            }
+        }
         // Expanding golden horn soundwave rings when honking!
         if (hornActive) {
             val phase1 = (pulseTime * 3.4f) % 1f
@@ -332,9 +366,32 @@ object Renderer3D {
             )
         }
 
-        // 6. Player Headlight Ground Beams at night/sunset
+        // 6. Player Headlight / Fog / Selektör High-Beam Ground Cones + Çakar Asphalt Glow
         if (headlightsOn && (isNight || isSunset)) {
-            draw3DHeadlightBeam(cam, car.x, car.y, car.angle, spec.length * 0.5f, spec.width * 0.34f, if (isNight) 0.24f else 0.12f)
+            draw3DHeadlightBeam(cam, car.x, car.y, car.angle, spec.length * 0.5f, spec.width * 0.34f, if (isNight) 0.24f else 0.12f, 220f, Color(0xFFFFF8DC))
+        }
+        if (fogLightsOn) {
+            draw3DHeadlightBeam(cam, car.x, car.y, car.angle, spec.length * 0.49f, spec.width * 0.40f, if (isNight) 0.28f else 0.16f, 125f, Color(0xFFFFD600))
+        }
+        if (highBeamOn) {
+            draw3DHeadlightBeam(cam, car.x, car.y, car.angle, spec.length * 0.5f, spec.width * 0.44f, if (isNight) 0.42f else 0.22f, 360f, Color(0xFFE0F7FA))
+        }
+        if (strobeOn) {
+            val cA = cos(car.angle)
+            val sA = sin(car.angle)
+            val strobeSide = if (strobePhase) -1f else 1f
+            val strobeCol = if (strobePhase) Color(0xFFFF1744) else Color(0xFF00B0FF)
+            val gx = car.x - sA * (spec.width * 0.85f * strobeSide)
+            val gz = car.y + cA * (spec.width * 0.85f * strobeSide)
+            cam.project(gx, 1.5f, gz)?.let { sp ->
+                val sc = cam.projectScale(gx, 1.5f, gz).coerceAtLeast(0.15f)
+                val rad = (76f * sc).coerceIn(24f, 165f)
+                drawCircle(
+                    brush = Brush.radialGradient(listOf(strobeCol.copy(alpha = if (isNight) 0.44f else 0.26f), Color.Transparent), sp, rad),
+                    radius = rad,
+                    center = sp
+                )
+            }
         }
 
         // 7. Dynamic Exhaust Ground Flash Bounce
@@ -358,16 +415,21 @@ object Renderer3D {
             }
         }
 
-        // 8. Depth-sorted 3D Objects (Buildings, Walls, Trees, Lamps, Cones, Parked Cars, Traffic Cars, Walking NPCs, Player Car!)
-        val maxDrawDistSq = 1850f * 1850f
-        val queue = ArrayList<DepthItem>(120)
+        // 8. Depth-sorted 3D Objects with fast rear frustum culling & reused queue for smooth 60 FPS
+        val drawRange = if (isUltra) 2050f else 1500f
+        val maxDrawDistSq = drawRange * drawRange
+        val queue = sharedQueue
+        queue.clear()
 
         for (obs in level.obstacles) {
             val dx = obs.cx - cam.x
             val dz = obs.cy - cam.z
             val dSq = dx * dx + dz * dz
             if (dSq > maxDrawDistSq) continue
-            val fogT = (kotlin.math.sqrt(dSq) / 1850f).coerceIn(0f, 0.85f)
+            // Skip objects well behind the camera (unless oversized building/wall)
+            val fwdDot = dx * cam.fx + dz * cam.fz
+            if (fwdDot < -260f && obs.width < 420f && obs.height < 420f) continue
+            val fogT = (kotlin.math.sqrt(dSq) / drawRange).coerceIn(0f, 0.85f)
             queue.add(DepthItem(dSq) {
                 when (obs.type) {
                     ObstacleType.BUILDING -> draw3DLandmarkOrBuilding(
@@ -415,13 +477,16 @@ object Renderer3D {
             })
         }
 
-        // Traffic NPC cars
+        // Traffic NPC cars (bad drivers flash hazards when slamming brakes!)
         for (tc in level.trafficCars) {
             val dx = tc.x - cam.x
             val dz = tc.y - cam.z
             val dSq = dx * dx + dz * dz
             if (dSq > maxDrawDistSq) continue
-            val fogT = (kotlin.math.sqrt(dSq) / 1850f).coerceIn(0f, 0.8f)
+            val fwdDot = dx * cam.fx + dz * cam.fz
+            if (fwdDot < -140f) continue
+            val fogT = (kotlin.math.sqrt(dSq) / drawRange).coerceIn(0f, 0.8f)
+            val badHazard = tc.hazardTimer > 0f && blinkActive
             queue.add(DepthItem(dSq) {
                 draw3DCar(
                     cam = cam,
@@ -434,16 +499,16 @@ object Renderer3D {
                     paintColor = Color(tc.colorHex),
                     paintFinish = PaintFinish.METALLIC,
                     carbonHood = false,
-                    spoiler = SpoilerType.NONE,
-                    exhaustTipCount = 1,
+                    spoiler = if (tc.driverSkill == DriverSkill.BAD) SpoilerType.LIP else SpoilerType.NONE,
+                    exhaustTipCount = if (tc.driverSkill == DriverSkill.BAD) 2 else 1,
                     exhaustSideExit = false,
                     neonColor = null,
                     wheelAngleRad = 0f,
                     braking = tc.braking,
                     reversing = false,
                     headlightsOn = isNight || isSunset,
-                    leftBlinker = false,
-                    rightBlinker = false,
+                    leftBlinker = badHazard,
+                    rightBlinker = badHazard,
                     exhaustHeat = 0f,
                     isNight = isNight,
                     fogColor = fogColor,
@@ -461,6 +526,40 @@ object Renderer3D {
             if (dSq > 1300f * 1300f) continue
             queue.add(DepthItem(dSq) {
                 draw3DPedestrian(cam, npc, isNight)
+            })
+        }
+
+        // 3D Fuel & Auto-Repair Station Canopies
+        for (fz in level.fuelZones) {
+            val dx = fz.x - cam.x
+            val dz = fz.y - cam.z
+            val dSq = dx * dx + dz * dz
+            if (dSq > maxDrawDistSq) continue
+            queue.add(DepthItem(dSq) {
+                val cw = 112f; val ch = 64f
+                for (pxOff in listOf(-cw * 0.44f, cw * 0.44f)) {
+                    for (pzOff in listOf(-ch * 0.42f, ch * 0.42f)) {
+                        draw3DSegment(cam, fz.x + pxOff, 0f, fz.y + pzOff, fz.x + pxOff, 58f, fz.y + pzOff, Color(0xFFECEFF1), 4f)
+                    }
+                }
+                draw3DBox(cam, fz.x, 56f, fz.y, cw, 11f, ch, 0f, Color(0xFF00C853), fogColor, 0.1f, isNight, hasWindows = false)
+                draw3DBox(cam, fz.x, 67f, fz.y, cw - 8f, 3f, ch - 8f, 0f, Color(0xFFECEFF1), fogColor, 0.1f, isNight, hasWindows = false)
+            })
+        }
+
+        // 3D Speed Trap Radar Camera Poles
+        for (trap in level.speedTraps) {
+            val dx = trap.x - cam.x
+            val dz = trap.y - cam.z
+            val dSq = dx * dx + dz * dz
+            if (dSq > maxDrawDistSq) continue
+            queue.add(DepthItem(dSq) {
+                val px = trap.x + trap.width * 0.52f
+                draw3DSegment(cam, px, 0f, trap.y, px, 64f, trap.y, Color(0xFFCFD8DC), 3.2f)
+                cam.project(px, 66f, trap.y)?.let { rp ->
+                    val flash = trap.cooldown > 4.4f
+                    drawCircle(if (flash) Color.White else Color(0xFF00D4FF), if (flash) 14f else 5.5f, rp)
+                }
             })
         }
 
@@ -495,7 +594,13 @@ object Renderer3D {
                     fogColor = fogColor,
                     fogT = 0f,
                     isTofas = spec.bodyStyle == CarBodyStyle.TOFAS_BOXY,
-                    stanceDrop = tuning.stanceDrop
+                    stanceDrop = tuning.stanceDrop,
+                    fogLightsOn = fogLightsOn,
+                    highBeamOn = highBeamOn,
+                    strobeOn = strobeOn,
+                    strobePhase = strobePhase,
+                    caliperColor = tuning.caliperColor,
+                    rimColor = rimColorFor(tuning.rimStyle)
                 )
             })
         }
@@ -626,6 +731,22 @@ object Renderer3D {
                 Offset(size.width * 0.26f, size.height * 0.74f),
                 Size(size.width * 0.14f * rpmFrac, 5f)
             )
+            // Live blinking dashboard turn-signal / hazard arrow LEDs!
+            val leftLedOn = blinkActive && (leftBlinker || hazardLights)
+            val rightLedOn = blinkActive && (rightBlinker || hazardLights)
+            drawCircle(
+                if (leftLedOn) (if (hazardLights) Color(0xFFFFAB00) else Color(0xFF00E676)) else Color(0xFF202A36),
+                radius = 7f,
+                center = Offset(size.width * 0.44f, size.height * 0.74f)
+            )
+            drawCircle(
+                if (rightLedOn) (if (hazardLights) Color(0xFFFFAB00) else Color(0xFF00E676)) else Color(0xFF202A36),
+                radius = 7f,
+                center = Offset(size.width * 0.56f, size.height * 0.74f)
+            )
+            if (highBeamOn) {
+                drawCircle(Color(0xFF00B0FF), radius = 6f, center = Offset(size.width * 0.50f, size.height * 0.74f))
+            }
             // Small live steering wheel rim peeking on left side
             val swCx = size.width * 0.30f
             val swCy = size.height * 0.93f
@@ -732,7 +853,10 @@ object Renderer3D {
             fogColor = Color.Transparent,
             fogT = 0f,
             isTofas = spec.bodyStyle == CarBodyStyle.TOFAS_BOXY,
-            stanceDrop = tuning.stanceDrop
+            stanceDrop = tuning.stanceDrop,
+            fogLightsOn = true,
+            caliperColor = tuning.caliperColor,
+            rimColor = rimColorFor(tuning.rimStyle)
         )
 
         // Flames in showroom
@@ -753,38 +877,68 @@ object Renderer3D {
         yaw: Float,
         timeOfDay: TimeOfDay,
         weather: WeatherMode,
-        fogColor: Color
+        fogColor: Color,
+        pulseTime: Float = 0f,
+        isUltra: Boolean = true
     ) {
         val skyColors = when {
-            timeOfDay == TimeOfDay.NIGHT -> listOf(Color(0xFF060A14), Color(0xFF10192B), Color(0xFF1E2D45))
-            timeOfDay == TimeOfDay.SUNSET -> listOf(Color(0xFF282D56), Color(0xFF8C4A6B), Color(0xFFF28D5A), Color(0xFFFFCF8B))
-            weather == WeatherMode.RAIN -> listOf(Color(0xFF425468), Color(0xFF64788E), fogColor)
-            else -> listOf(Color(0xFF2569B0), Color(0xFF6BAEE6), fogColor)
+            timeOfDay == TimeOfDay.NIGHT -> listOf(Color(0xFF04070F), Color(0xFF0D1729), Color(0xFF1F304A))
+            timeOfDay == TimeOfDay.SUNSET -> listOf(Color(0xFF232852), Color(0xFF8C4A6B), Color(0xFFF28D5A), Color(0xFFFFD393))
+            weather == WeatherMode.RAIN -> listOf(Color(0xFF3E5064), Color(0xFF64788E), fogColor)
+            else -> listOf(Color(0xFF1E5EA6), Color(0xFF5CA6E6), Color(0xFF9ACAF0), fogColor)
         }
         drawRect(
             brush = Brush.verticalGradient(skyColors, startY = 0f, endY = horizonY.coerceAtLeast(80f)),
             size = Size(size.width, horizonY.coerceAtLeast(80f) + 6f)
         )
 
-        // Stars at night
+        // Stars at night (subtle twinkle in ULTRA)
         if (timeOfDay == TimeOfDay.NIGHT) {
-            for ((sx, sy, r) in starPoints) {
+            for ((idx, star) in starPoints.withIndex()) {
+                val (sx, sy, r) = star
                 val px = ((sx + yaw * 0.14f) % 1f + 1f) % 1f * size.width
                 val py = sy * horizonY.coerceAtLeast(100f)
-                drawCircle(Color.White.copy(alpha = 0.55f), r, Offset(px, py))
+                val alpha = if (isUltra) (0.38f + 0.36f * sin(pulseTime * 2.2f + idx)) else 0.55f
+                drawCircle(Color.White.copy(alpha = alpha), r, Offset(px, py))
             }
             val moonX = ((0.72f + yaw * 0.12f) % 1f + 1f) % 1f * size.width
-            drawCircle(Color(0xFFFFF8E1).copy(alpha = 0.9f), 20f, Offset(moonX, horizonY * 0.34f))
+            if (isUltra) {
+                drawCircle(
+                    brush = Brush.radialGradient(listOf(Color(0xFFBBDEFB).copy(alpha = 0.28f), Color.Transparent), Offset(moonX, horizonY * 0.34f), 88f),
+                    radius = 88f,
+                    center = Offset(moonX, horizonY * 0.34f)
+                )
+            }
+            drawCircle(Color(0xFFFFF8E1).copy(alpha = 0.92f), 20f, Offset(moonX, horizonY * 0.34f))
         } else if (timeOfDay == TimeOfDay.SUNSET || weather == WeatherMode.CLEAR) {
             val sunX = ((0.65f + yaw * 0.12f) % 1f + 1f) % 1f * size.width
             val sunY = if (timeOfDay == TimeOfDay.SUNSET) horizonY * 0.80f else horizonY * 0.30f
             val sunCol = if (timeOfDay == TimeOfDay.SUNSET) Color(0xFFFFB74D) else Color(0xFFFFF59D)
+            val haloR = if (isUltra) 130f else 90f
             drawCircle(
-                brush = Brush.radialGradient(listOf(sunCol.copy(alpha = 0.55f), Color.Transparent), Offset(sunX, sunY), 95f),
-                radius = 95f,
+                brush = Brush.radialGradient(listOf(sunCol.copy(alpha = 0.58f), Color.Transparent), Offset(sunX, sunY), haloR),
+                radius = haloR,
                 center = Offset(sunX, sunY)
             )
             drawCircle(sunCol, 24f, Offset(sunX, sunY))
+        }
+
+        // Layered soft drifting clouds in ULTRA graphics mode
+        if (isUltra && horizonY > 40f) {
+            val cloudCol = when {
+                timeOfDay == TimeOfDay.NIGHT -> Color(0xFF283A54).copy(alpha = 0.28f)
+                timeOfDay == TimeOfDay.SUNSET -> Color(0xFFFFCCBC).copy(alpha = 0.36f)
+                weather == WeatherMode.RAIN -> Color(0xFF4F6275).copy(alpha = 0.45f)
+                else -> Color.White.copy(alpha = 0.44f)
+            }
+            for (cIdx in 0..5) {
+                val base = (cIdx * 0.19f + pulseTime * 0.008f + yaw * 0.08f)
+                val cx = ((base % 1.25f) + 1.25f) % 1.25f * size.width - size.width * 0.12f
+                val cy = horizonY * (0.18f + (cIdx % 3) * 0.16f)
+                val cw = 120f + (cIdx % 3) * 44f
+                drawOval(cloudCol, Offset(cx - cw * 0.5f, cy - 16f), Size(cw, 30f))
+                drawOval(cloudCol, Offset(cx - cw * 0.3f, cy - 28f), Size(cw * 0.62f, 28f))
+            }
         }
 
         // Distant Parallax City Skyline Silhouette
@@ -914,13 +1068,34 @@ object Renderer3D {
         }
     }
 
-    private fun DrawScope.draw3DHeadlightBeam(cam: Camera, x: Float, z: Float, angle: Float, frontOffset: Float, halfSpread: Float, alpha: Float) {
+    private fun DrawScope.draw3DHeadlightBeam(
+        cam: Camera,
+        x: Float,
+        z: Float,
+        angle: Float,
+        frontOffset: Float,
+        halfSpread: Float,
+        alpha: Float,
+        len: Float = 210f,
+        beamColor: Color = Color(0xFFFFF8DC)
+    ) {
         val c = cos(angle)
         val s = sin(angle)
-        val len = 210f
         fun p(lx: Float, lz: Float) = Vec3(x + lx * c - lz * s, 0.7f, z + lx * s + lz * c)
-        val poly = arrayOf(p(frontOffset, -halfSpread), p(frontOffset, halfSpread), p(frontOffset + len, halfSpread * 3.1f), p(frontOffset + len, -halfSpread * 3.1f))
-        drawPoly(cam.clipAndProject(poly), Color(0xFFFFF8DC).copy(alpha = alpha))
+        val poly = arrayOf(
+            p(frontOffset, -halfSpread),
+            p(frontOffset, halfSpread),
+            p(frontOffset + len, halfSpread * 3.1f),
+            p(frontOffset + len, -halfSpread * 3.1f)
+        )
+        drawPoly(cam.clipAndProject(poly), beamColor.copy(alpha = alpha))
+    }
+
+    private fun rimColorFor(style: RimStyle): Color = when (style) {
+        RimStyle.STOCK -> Color(0xFFCFD8DC)
+        RimStyle.MULTI_SPOKE -> Color(0xFFFFD54F) // Classic gold BBS look
+        RimStyle.DEEP_DISH -> Color(0xFFECEFF1)   // Mirror chrome lip
+        RimStyle.CARBON_AERO -> Color(0xFF78909C) // Dark gunmetal aero
     }
 
     private fun DrawScope.draw3DLandmarkOrBuilding(
@@ -1007,6 +1182,41 @@ object Renderer3D {
                 val f3 = cam.project(poleX, 108f, poleZ)
                 if (f0 != null && f1 != null && f2 != null && f3 != null) {
                     drawPoly(listOf(f0, f1, f2, f3), Color(0xFFE30A17))
+                }
+            }
+            "GAZIANTEP_CASTLE" -> {
+                // Iconic hilltop Gaziantep Kalesi with thick limestone walls, 4 corner bastions & waving flag!
+                draw3DBox(cam, obs.cx, 0f, obs.cy, obs.width + 24f, 44f, obs.height + 24f, 0f, Color(0xFF7D6B56), fogColor, fogT, isNight, false)
+                draw3DBox(cam, obs.cx, 44f, obs.cy, obs.width, 72f, obs.height, 0f, Color(0xFFC4AB88), fogColor, fogT, isNight, false)
+                for (bx in listOf(-obs.width * 0.48f, obs.width * 0.48f)) {
+                    for (bz in listOf(-obs.height * 0.48f, obs.height * 0.48f)) {
+                        draw3DBox(cam, obs.cx + bx, 44f, obs.cy + bz, 52f, 92f, 52f, 0f, Color(0xFFD6BE9A), fogColor, fogT, isNight, false)
+                    }
+                }
+                val poleX = obs.cx; val poleZ = obs.cy
+                draw3DSegment(cam, poleX, 116f, poleZ, poleX, 185f, poleZ, Color(0xFFECEFF1), 2.8f)
+                val wave = sin(pulseTime * 4.5f) * 6f
+                val f0 = cam.project(poleX, 182f, poleZ)
+                val f1 = cam.project(poleX + 34f, 180f + wave * 0.3f, poleZ + wave)
+                val f2 = cam.project(poleX + 34f, 160f + wave * 0.3f, poleZ + wave)
+                val f3 = cam.project(poleX, 160f, poleZ)
+                if (f0 != null && f1 != null && f2 != null && f3 != null) {
+                    drawPoly(listOf(f0, f1, f2, f3), Color(0xFFE30A17))
+                }
+            }
+            "STADIUM" -> {
+                // Gaziantep Stadyumu (dark modern arena + crimson ribbon + 4 glowing floodlights!)
+                draw3DBox(cam, obs.cx, 0f, obs.cy, obs.width, 72f, obs.height, 0f, Color(0xFF23262F), fogColor, fogT, isNight, false)
+                draw3DBox(cam, obs.cx, 72f, obs.cy, obs.width + 12f, 18f, obs.height + 12f, 0f, Color(0xFFD32F2F), fogColor, fogT, isNight, false)
+                draw3DBox(cam, obs.cx, 90f, obs.cy, obs.width * 0.72f, 6f, obs.height * 0.65f, 0f, Color(0xFF2E7D32), fogColor, fogT, isNight, false)
+                if (isNight) {
+                    for (fx in listOf(-obs.width * 0.5f, obs.width * 0.5f)) {
+                        for (fz in listOf(-obs.height * 0.5f, obs.height * 0.5f)) {
+                            cam.project(obs.cx + fx, 118f, obs.cy + fz)?.let { lp ->
+                                drawCircle(Color(0xFFFFFDE7).copy(alpha = 0.75f), 8f, lp)
+                            }
+                        }
+                    }
                 }
             }
             else -> draw3DBox(
@@ -1296,7 +1506,13 @@ object Renderer3D {
         fogColor: Color,
         fogT: Float,
         isTofas: Boolean,
-        stanceDrop: Float = 0.4f
+        stanceDrop: Float = 0.4f,
+        fogLightsOn: Boolean = false,
+        highBeamOn: Boolean = false,
+        strobeOn: Boolean = false,
+        strobePhase: Boolean = false,
+        caliperColor: Color = Color(0xFFE53935),
+        rimColor: Color = Color(0xFFCFD8DC)
     ) {
         val c = cos(angleRad)
         val s = sin(angleRad)
@@ -1374,7 +1590,7 @@ object Renderer3D {
         // Draw far-side wheels behind chassis
         for (w in farWheels) {
             val wp = pt(w.wx, 0f, w.wz)
-            draw3DWheel(cam, wp.x, wp.z, angleRad, w.steer, tireRadius, tireWidth, w.right)
+            draw3DWheel(cam, wp.x, wp.z, angleRad, w.steer, tireRadius, tireWidth, w.right, caliperColor, rimColor)
         }
 
         // 2. Sculpted 3D Car Body Colors
@@ -1521,15 +1737,29 @@ object Renderer3D {
                 )
             }
 
-            // Blinkers
+            // Bright Dörtlü & Turn-Signal Corner Lamps + Ground Amber Reflection Halos!
             val amber = Color(0xFFFFAB00)
             if (leftBlinker) {
-                val lw = pt(rearX - 0.6f, yTrunk - 3f, -bhw + 2f)
-                cam.project(lw.x, lw.y, lw.z)?.let { drawCircle(amber, 5.2f, it) }
+                val lw = pt(rearX - 0.8f, yTrunk - 3f, -bhw + 2f)
+                cam.project(lw.x, lw.y, lw.z)?.let { lp ->
+                    drawCircle(amber.copy(alpha = 0.42f), 19f, lp)
+                    drawCircle(Color(0xFFFFE57F), 6.2f, lp)
+                }
+                val lg = pt(rearX - 4f, 1.2f, -bhw - 2f)
+                cam.project(lg.x, lg.y, lg.z)?.let { gp ->
+                    drawCircle(amber.copy(alpha = 0.28f), 26f, gp)
+                }
             }
             if (rightBlinker) {
-                val rw = pt(rearX - 0.6f, yTrunk - 3f, bhw - 2f)
-                cam.project(rw.x, rw.y, rw.z)?.let { drawCircle(amber, 5.2f, it) }
+                val rw = pt(rearX - 0.8f, yTrunk - 3f, bhw - 2f)
+                cam.project(rw.x, rw.y, rw.z)?.let { rp ->
+                    drawCircle(amber.copy(alpha = 0.42f), 19f, rp)
+                    drawCircle(Color(0xFFFFE57F), 6.2f, rp)
+                }
+                val rg = pt(rearX - 4f, 1.2f, bhw + 2f)
+                cam.project(rg.x, rg.y, rg.z)?.let { gp ->
+                    drawCircle(amber.copy(alpha = 0.28f), 26f, gp)
+                }
             }
 
             // Metallic Exhaust Pipes poking cleanly under rear bumper
@@ -1568,8 +1798,12 @@ object Renderer3D {
                 cam.clipAndProject(arrayOf(pt(frontX + 0.4f, yBumpF + 2.2f, -bhw + 9f), pt(frontX + 0.4f, yBumpF + 2.2f, bhw - 9f), pt(frontX + 0.4f, yNose - 1.4f, bhw - 9f), pt(frontX + 0.4f, yNose - 1.4f, -bhw + 9f))),
                 Color(0xFF10141B)
             )
-            // Rectangular headlights + amber Tofaş corners
-            val hlColor = if (headlightsOn) Color(0xFFFFFDE7) else Color(0xFFCFD8DC)
+            // Rectangular headlights + amber Tofaş corners + Yellow Fog Lamps + Selektör Flare + Grille Çakar!
+            val hlColor = when {
+                highBeamOn -> Color(0xFFFFFFFF)
+                headlightsOn -> Color(0xFFFFFDE7)
+                else -> Color(0xFFCFD8DC)
+            }
             for (side in listOf(-1f, 1f)) {
                 val z0 = if (side < 0) -bhw + 1.6f else bhw - 9.6f
                 val z1 = z0 + 8f
@@ -1577,12 +1811,47 @@ object Renderer3D {
                     cam.clipAndProject(arrayOf(pt(frontX + 0.5f, yNose - 4.8f, z0), pt(frontX + 0.5f, yNose - 4.8f, z1), pt(frontX + 0.5f, yNose - 1.4f, z1), pt(frontX + 0.5f, yNose - 1.4f, z0))),
                     hlColor
                 )
-                if (isTofas) {
-                    val az = if (side < 0) -bhw + 0.8f else bhw - 3.0f
+                if (highBeamOn) {
+                    val hwp = pt(frontX + 1.2f, yNose - 3.1f, (z0 + z1) * 0.5f)
+                    cam.project(hwp.x, hwp.y, hwp.z)?.let { hp ->
+                        drawCircle(Color(0xFF80D8FF).copy(alpha = 0.45f), 26f, hp)
+                        drawCircle(Color.White, 10f, hp)
+                    }
+                }
+                val az = if (side < 0) -bhw + 0.8f else bhw - 3.0f
+                val sideBlinkOn = (side < 0 && leftBlinker) || (side > 0 && rightBlinker)
+                if (isTofas || sideBlinkOn) {
                     drawPoly(
                         cam.clipAndProject(arrayOf(pt(frontX + 0.55f, yNose - 4.8f, az), pt(frontX + 0.55f, yNose - 4.8f, az + 2.2f), pt(frontX + 0.55f, yNose - 1.4f, az + 2.2f), pt(frontX + 0.55f, yNose - 1.4f, az))),
-                        Color(0xFFFF9800)
+                        if (sideBlinkOn) Color(0xFFFFD54F) else Color(0xFFFF9800)
                     )
+                }
+                if (sideBlinkOn) {
+                    val bw = pt(frontX + 1.0f, yNose - 3.0f, az + 1.1f)
+                    cam.project(bw.x, bw.y, bw.z)?.let { bp ->
+                        drawCircle(Color(0xFFFFAB00).copy(alpha = 0.45f), 19f, bp)
+                        drawCircle(Color(0xFFFFE57F), 6.2f, bp)
+                    }
+                }
+                // Classic Tofaş Yellow Lower-Bumper Fog Lights (Sarı Sis!)
+                if (fogLightsOn) {
+                    val fw = pt(frontX + 1.1f, ySkirt + 2.1f, side * (bhw - 6.5f))
+                    cam.project(fw.x, fw.y, fw.z)?.let { fp ->
+                        drawCircle(Color(0xFFFFD600).copy(alpha = 0.45f), 15f, fp)
+                        drawCircle(Color(0xFFFFFF8D), 5.5f, fp)
+                    }
+                }
+                // Front Grille Red/Blue Çakar Flashers
+                if (strobeOn) {
+                    val isLitSide = (side < 0 && strobePhase) || (side > 0 && !strobePhase)
+                    if (isLitSide) {
+                        val sw = pt(frontX + 0.9f, yNose - 3.2f, side * 4.5f)
+                        val scCol = if (side < 0) Color(0xFFFF1744) else Color(0xFF00B0FF)
+                        cam.project(sw.x, sw.y, sw.z)?.let { sp ->
+                            drawCircle(scCol.copy(alpha = 0.55f), 20f, sp)
+                            drawCircle(Color.White, 5f, sp)
+                        }
+                    }
                 }
             }
         }
@@ -1606,6 +1875,29 @@ object Renderer3D {
         }
         // Roof panel
         drawPoly(cam.clipAndProject(arrayOf(g4, g5, g6, g7)), bodyTop, strokeColor = Color.Black.copy(alpha = 0.25f), strokeWidth = 1.0f)
+
+        // Rooftop Çakar Red/Blue Strobe Lightbar when enabled!
+        if (strobeOn) {
+            val barX = (cabTopFrontX + cabTopRearX) * 0.5f + 2f
+            val barY = yRoof + 0.6f
+            val barW = cabTopW * 0.65f
+            drawPoly(
+                cam.clipAndProject(arrayOf(pt(barX - 3f, barY, -barW), pt(barX + 3f, barY, -barW), pt(barX + 3f, barY + 2.8f, barW), pt(barX - 3f, barY + 2.8f, barW))),
+                Color(0xFF141820)
+            )
+            val leftStrobe = pt(barX, barY + 2.2f, -barW * 0.52f)
+            val rightStrobe = pt(barX, barY + 2.2f, barW * 0.52f)
+            val lCol = if (strobePhase) Color(0xFFFF1744) else Color(0xFF5A0A1A)
+            val rCol = if (!strobePhase) Color(0xFF00B0FF) else Color(0xFF0A2E4D)
+            cam.project(leftStrobe.x, leftStrobe.y, leftStrobe.z)?.let { lp ->
+                if (strobePhase) drawCircle(Color(0xFFFF1744).copy(alpha = 0.48f), 26f, lp)
+                drawCircle(if (strobePhase) Color.White else lCol, if (strobePhase) 6.5f else 3.8f, lp)
+            }
+            cam.project(rightStrobe.x, rightStrobe.y, rightStrobe.z)?.let { rp ->
+                if (!strobePhase) drawCircle(Color(0xFF00B0FF).copy(alpha = 0.48f), 26f, rp)
+                drawCircle(if (!strobePhase) Color.White else rCol, if (!strobePhase) 6.5f else 3.8f, rp)
+            }
+        }
 
         // Side Mirrors
         for (side in listOf(-1f, 1f)) {
@@ -1640,7 +1932,7 @@ object Renderer3D {
         // 5. FINALLY draw ALL NEAR-SIDE / REAR WHEELS IN FRONT OF the chassis so they are ALWAYS crystal clear!
         for (w in nearWheels) {
             val wp = pt(w.wx, 0f, w.wz)
-            draw3DWheel(cam, wp.x, wp.z, angleRad, w.steer, tireRadius, tireWidth, w.right)
+            draw3DWheel(cam, wp.x, wp.z, angleRad, w.steer, tireRadius, tireWidth, w.right, caliperColor, rimColor)
         }
     }
 
@@ -1651,11 +1943,11 @@ object Renderer3D {
         strokeWidth: Float = 1f
     ) {
         if (pts.size < 3) return
-        val path = Path().apply {
-            moveTo(pts[0].x, pts[0].y)
-            for (i in 1 until pts.size) lineTo(pts[i].x, pts[i].y)
-            close()
-        }
+        val path = sharedPolyPath
+        path.reset()
+        path.moveTo(pts[0].x, pts[0].y)
+        for (i in 1 until pts.size) path.lineTo(pts[i].x, pts[i].y)
+        path.close()
         drawPath(path, fill)
         if (strokeColor != null) {
             drawPath(path, strokeColor, style = Stroke(width = strokeWidth))

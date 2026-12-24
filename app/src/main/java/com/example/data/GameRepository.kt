@@ -77,6 +77,9 @@ class GameRepository(private val dao: GameDao) {
         dao.insertCarConfigsIgnore(defaults)
     }
 
+    suspend fun currentProfileOrDefault(): PlayerProfileEntity =
+        dao.getProfile() ?: PlayerProfileEntity()
+
     suspend fun updateProfile(transform: (PlayerProfileEntity) -> PlayerProfileEntity) {
         val current = dao.getProfile() ?: PlayerProfileEntity()
         dao.saveProfile(transform(current))

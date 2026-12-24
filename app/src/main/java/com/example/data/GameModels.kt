@@ -46,6 +46,37 @@ enum class CameraViewMode(val label: String, val shortTag: String) {
     TOP_DOWN("Kuş Bakışı", "ÜST")
 }
 
+enum class FreeRoamMapId(val title: String, val shortLabel: String, val subtitle: String) {
+    YAVUZELI("Yavuzeli Haritası", "YAVUZELİ", "Rumkale, Saat Kulesi & D850"),
+    GAZIANTEP("Gaziantep Merkez", "GAZİANTEP", "Kale, Alleben Göleti & İpekyolu")
+}
+
+enum class GraphicsQuality(val label: String) {
+    ULTRA("ULTRA"),
+    NORMAL("NORMAL")
+}
+
+object DailyRewardSchedule {
+    val rewards = listOf(2500, 4000, 6000, 8500, 12000, 16500, 25000)
+
+    fun rewardForDay(dayNumber: Int): Int {
+        val idx = (dayNumber - 1).coerceIn(0, rewards.lastIndex)
+        return rewards[idx]
+    }
+
+    fun currentEpochDay(): Long = java.util.concurrent.TimeUnit.MILLISECONDS.toDays(
+        System.currentTimeMillis() + java.util.TimeZone.getDefault().getOffset(System.currentTimeMillis())
+    )
+}
+
+data class DailyRewardStatus(
+    val canClaim: Boolean = false,
+    val nextDayNumber: Int = 1, // 1..7
+    val rewardCash: Int = DailyRewardSchedule.rewards.first(),
+    val streakWasReset: Boolean = false,
+    val currentStreak: Int = 0
+)
+
 enum class PaintFinish(val label: String) {
     METALLIC("Metalik"),
     MATTE("Mat"),

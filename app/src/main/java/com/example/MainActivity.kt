@@ -26,6 +26,12 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        try {
+            window.attributes = window.attributes.apply {
+                preferredRefreshRate = 60f
+            }
+        } catch (_: Exception) {
+        }
         setContent {
             MyApplicationTheme {
                 Surface(modifier = Modifier.fillMaxSize(), color = CarbonBlack) {
@@ -40,6 +46,10 @@ class MainActivity : ComponentActivity() {
                             uiState = uiState,
                             onOpenLevels = { viewModel.navigateTo(ScreenRoute.LEVEL_SELECT) },
                             onStartFreeRoam = { viewModel.startFreeRoam() },
+                            onSwitchMap = { viewModel.switchFreeRoamMap(it) },
+                            onOpenDailyReward = { viewModel.openDailyRewardDialog() },
+                            onClaimDailyReward = { viewModel.claimDailyReward() },
+                            onDismissDailyReward = { viewModel.dismissDailyRewardDialog() },
                             onStartDrift = { viewModel.startDriftArena() },
                             onOpenGarage = { viewModel.navigateTo(ScreenRoute.GARAGE) },
                             onToggleSound = { viewModel.toggleSound() }

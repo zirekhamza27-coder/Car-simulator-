@@ -7,10 +7,14 @@ import com.example.data.AppDatabase
 import com.example.data.CarCatalog
 import com.example.data.CarSpec
 import com.example.data.CarTuning
+import com.example.data.DailyRewardSchedule
+import com.example.data.DailyRewardStatus
 import com.example.data.ExhaustType
 import com.example.data.FlamePreset
+import com.example.data.FreeRoamMapId
 import com.example.data.GameMode
 import com.example.data.GameRepository
+import com.example.data.GraphicsQuality
 import com.example.data.LevelRecordEntity
 import com.example.data.PaintFinish
 import com.example.data.ParkingLevelResult
@@ -40,7 +44,9 @@ data class MainUiState(
     val activeLevel: LevelDef = WorldBuilder.getParkingLevels().first(),
     val garageCarId: String = "tofas_sahin",
     val garageMessage: String? = null,
-    val isReady: Boolean = false
+    val isReady: Boolean = false,
+    val dailyRewardStatus: DailyRewardStatus = DailyRewardStatus(),
+    val showDailyRewardDialog: Boolean = false
 ) {
     val selectedCarSpec: CarSpec
         get() = CarCatalog.byId(profile.selectedCarId)
@@ -70,6 +76,12 @@ data class MainUiState(
 
     val weatherMode: WeatherMode
         get() = WeatherMode.entries.find { it.name == profile.weatherModeName } ?: WeatherMode.CLEAR
+
+    val activeFreeRoamMap: FreeRoamMapId
+        get() = FreeRoamMapId.entries.find { it.name == profile.activeMapName } ?: FreeRoamMapId.YAVUZELI
+
+    val graphicsQuality: GraphicsQuality
+        get() = GraphicsQuality.entries.find { it.name == profile.graphicsQualityName } ?: GraphicsQuality.ULTRA
 }
 
 class GameViewModel(application: Application) : AndroidViewModel(application) {
@@ -82,6 +94,8 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
     private val _garageCarId = MutableStateFlow("tofas_sahin")
     private val _garageMessage = MutableStateFlow<String?>(null)
     private val _seeded = MutableStateFlow(false)
+    private val _showDailyDialog = MutableStateFlow(false)
+    private var autoShownDailyThisSession = false
 
     val lastParkingResult = MutableStateFlow<ParkingLevelResult?>(null).asStateFlow()
 
@@ -90,21 +104,24 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
         repo.carTunings,
         repo.levelRecords,
         _route,
-        combine(_activeLevel, _garageCarId, _garageMessage, _seeded) { lvl, gid, msg, s ->
-            Quad(lvl, gid, msg, s)
+        combine(_activeLevel, _garageCarId, _garageMessage, _seeded, _showDailyDialog) { lvl, gid, msg, s, dlg ->
+            Quint(lvl, gid, msg, s, dlg)
         }
-    ) { profile, tunings, records, route, quad ->
+    ) { profile, tunings, records, route, q ->
         val p = profile ?: PlayerProfileEntity()
         audioEngine.enabled = p.soundEnabled
+        val status = computeDailyRewardStatus(p)
         MainUiState(
             profile = p,
             carTunings = tunings,
             levelRecords = records,
             currentRoute = route,
-            activeLevel = quad.a,
-            garageCarId = quad.b,
-            garageMessage = quad.c,
-            isReady = quad.d
+            activeLevel = q.a,
+            garageCarId = q.b,
+            garageMessage = q.c,
+            isReady = q.d,
+            dailyRewardStatus = status,
+            showDailyRewardDialog = q.e
         )
     }.stateIn(
         scope = viewModelScope,
@@ -116,8 +133,83 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             repo.ensureSeeded()
             _seeded.value = true
+            val p = repo.currentProfileOrDefault()
+            val status = computeDailyRewardStatus(p)
+            if (status.canClaim && !autoShownDailyThisSession) {
+                autoShownDailyThisSession = true
+                _showDailyDialog.value = true
+            }
         }
         audioEngine.start()
+    }
+
+    private fun computeDailyRewardStatus(profile: PlayerProfileEntity): DailyRewardStatus {
+        val today = DailyRewardSchedule.currentEpochDay()
+        val last = profile.lastDailyClaimDay
+        val streak = profile.dailyStreak.coerceAtLeast(0)
+        return when {
+            last == 0L -> DailyRewardStatus(
+                canClaim = true,
+                nextDayNumber = 1,
+                rewardCash = DailyRewardSchedule.rewardForDay(1),
+                streakWasReset = false,
+                currentStreak = 0
+            )
+            today <= last -> DailyRewardStatus(
+                canClaim = false,
+                nextDayNumber = (streak.coerceIn(1, 7)),
+                rewardCash = DailyRewardSchedule.rewardForDay((streak % 7) + 1),
+                streakWasReset = false,
+                currentStreak = streak
+            )
+            today == last + 1L -> {
+                val nextDay = (streak % 7) + 1
+                DailyRewardStatus(
+                    canClaim = true,
+                    nextDayNumber = nextDay,
+                    rewardCash = DailyRewardSchedule.rewardForDay(nextDay),
+                    streakWasReset = false,
+                    currentStreak = streak
+                )
+            }
+            else -> {
+                // Missed at least one day! Reset streak back to Day 1 and award Day 1 again!
+                DailyRewardStatus(
+                    canClaim = true,
+                    nextDayNumber = 1,
+                    rewardCash = DailyRewardSchedule.rewardForDay(1),
+                    streakWasReset = true,
+                    currentStreak = 0
+                )
+            }
+        }
+    }
+
+    fun openDailyRewardDialog() {
+        _showDailyDialog.value = true
+    }
+
+    fun dismissDailyRewardDialog() {
+        _showDailyDialog.value = false
+    }
+
+    fun claimDailyReward() {
+        val status = computeDailyRewardStatus(uiState.value.profile)
+        if (!status.canClaim) {
+            _showDailyDialog.value = false
+            return
+        }
+        val today = DailyRewardSchedule.currentEpochDay()
+        viewModelScope.launch {
+            repo.updateProfile { p ->
+                p.copy(
+                    cash = p.cash + status.rewardCash,
+                    lastDailyClaimDay = today,
+                    dailyStreak = status.nextDayNumber
+                )
+            }
+            audioEngine.triggerWinChime()
+        }
     }
 
     fun navigateTo(route: ScreenRoute) {
@@ -155,9 +247,38 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
         _route.value = ScreenRoute.DRIVING
     }
 
-    fun startFreeRoam() {
-        _activeLevel.value = WorldBuilder.buildFreeRoamCity()
+    fun startFreeRoam(mapId: FreeRoamMapId = uiState.value.activeFreeRoamMap) {
+        viewModelScope.launch {
+            repo.updateProfile { it.copy(activeMapName = mapId.name) }
+        }
+        _activeLevel.value = when (mapId) {
+            FreeRoamMapId.YAVUZELI -> WorldBuilder.buildFreeRoamCity()
+            FreeRoamMapId.GAZIANTEP -> WorldBuilder.buildGaziantepCity()
+        }
         _route.value = ScreenRoute.DRIVING
+    }
+
+    fun switchFreeRoamMap(mapId: FreeRoamMapId) {
+        viewModelScope.launch {
+            repo.updateProfile { it.copy(activeMapName = mapId.name) }
+        }
+        if (_route.value == ScreenRoute.DRIVING && _activeLevel.value.mode == GameMode.FREE_ROAM) {
+            _activeLevel.value = when (mapId) {
+                FreeRoamMapId.YAVUZELI -> WorldBuilder.buildFreeRoamCity()
+                FreeRoamMapId.GAZIANTEP -> WorldBuilder.buildGaziantepCity()
+            }
+        }
+    }
+
+    fun toggleGraphicsQuality() {
+        val next = if (uiState.value.graphicsQuality == GraphicsQuality.ULTRA) {
+            GraphicsQuality.NORMAL
+        } else {
+            GraphicsQuality.ULTRA
+        }
+        viewModelScope.launch {
+            repo.updateProfile { it.copy(graphicsQualityName = next.name) }
+        }
     }
 
     fun startDriftArena() {
@@ -169,7 +290,7 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
         val cur = _activeLevel.value
         when (cur.mode) {
             GameMode.PARKING -> startParkingLevel(cur.id)
-            GameMode.FREE_ROAM -> startFreeRoam()
+            GameMode.FREE_ROAM -> startFreeRoam(if (cur.id == 101) FreeRoamMapId.GAZIANTEP else FreeRoamMapId.YAVUZELI)
             GameMode.DRIFT_ARENA -> startDriftArena()
         }
     }
@@ -380,5 +501,5 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
         audioEngine.stop()
     }
 
-    private data class Quad<A, B, C, D>(val a: A, val b: B, val c: C, val d: D)
+    private data class Quint<A, B, C, D, E>(val a: A, val b: B, val c: C, val d: D, val e: E)
 }

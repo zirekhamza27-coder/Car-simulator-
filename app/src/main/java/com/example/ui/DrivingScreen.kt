@@ -26,10 +26,16 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.filled.VolumeOff
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
+import androidx.compose.material.icons.filled.Build
+import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.CloudQueue
+import androidx.compose.material.icons.filled.Flag
+import androidx.compose.material.icons.filled.Highlight
 import androidx.compose.material.icons.filled.LightMode
 import androidx.compose.material.icons.filled.LocationOn
 import androidx.compose.material.icons.filled.Map
@@ -37,12 +43,15 @@ import androidx.compose.material.icons.filled.Nightlight
 import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.TouchApp
+import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material.icons.filled.WbSunny
 import androidx.compose.material.icons.filled.WbTwilight
+import androidx.compose.material.icons.filled.WbIridescent
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
@@ -70,8 +79,10 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.data.CameraViewMode
+import com.example.data.FreeRoamMapId
 import com.example.data.GameMode
 import com.example.data.Gear
+import com.example.data.GraphicsQuality
 import com.example.data.HudTelemetry
 import com.example.data.SteeringMode
 import com.example.data.TimeOfDay
@@ -131,8 +142,24 @@ fun DrivingScreen(
     var gear by remember(level.id) { mutableStateOf(Gear.DRIVE) }
     var cameraMode by remember { mutableStateOf(CameraViewMode.CHASE_3D) }
     var headlightsOn by remember { mutableStateOf(true) }
+    var fogLightsOn by remember { mutableStateOf(true) }
+    var highBeamDown = remember { mutableStateOf(false) }
+    var leftBlinker by remember { mutableStateOf(false) }
+    var rightBlinker by remember { mutableStateOf(false) }
     var hazardLights by remember { mutableStateOf(false) }
+    var strobeOn by remember { mutableStateOf(false) }
+    var sirenOn by remember { mutableStateOf(false) }
+    var cruiseTargetPx by remember(level.id) { mutableFloatStateOf(0f) }
     var hornActive by remember { mutableStateOf(false) }
+    var photoMode by remember { mutableStateOf(false) }
+    var showCarPanel by remember { mutableStateOf(false) }
+
+    // Free Roam Checkpoint Race Mission state
+    var missionActive by remember(level.id) { mutableStateOf(false) }
+    var missionWaypoints by remember(level.id) { mutableStateOf<List<Pair<String, Pair<Float, Float>>>>(emptyList()) }
+    var missionIndex by remember(level.id) { mutableIntStateOf(0) }
+    var missionTimeLeft by remember(level.id) { mutableFloatStateOf(0f) }
+    var missionRewardCash by remember(level.id) { mutableIntStateOf(0) }
 
     var isPaused by remember { mutableStateOf(false) }
     var showFullMap by remember { mutableStateOf(false) }
@@ -145,19 +172,29 @@ fun DrivingScreen(
 
     var telemetry by remember { mutableStateOf(HudTelemetry()) }
     var frameTick by remember { mutableIntStateOf(0) }
+    var fpsDisplay by remember { mutableIntStateOf(60) }
     var pulseTime by remember { mutableFloatStateOf(0f) }
     var smoothedCamYaw by remember(level.id, level.mode) { mutableFloatStateOf(level.spawnAngle) }
     var parkingAligned by remember { mutableStateOf(false) }
 
+    fun showToast(msg: String) {
+        cameraToast = msg
+        cameraToastTrigger++
+    }
+
     LaunchedEffect(cameraToastTrigger) {
         if (cameraToastTrigger > 0) {
-            kotlinx.coroutines.delay(1400)
+            kotlinx.coroutines.delay(1450)
             cameraToast = null
         }
     }
 
     if (showFullMap) {
         BackHandler { showFullMap = false }
+    } else if (showCarPanel) {
+        BackHandler { showCarPanel = false }
+    } else if (photoMode) {
+        BackHandler { photoMode = false }
     }
 
     DisposableEffect(Unit) {
@@ -165,6 +202,7 @@ fun DrivingScreen(
         onDispose {
             audioEngine.engineActive = false
             audioEngine.hornActive = false
+            audioEngine.sirenActive = false
             audioEngine.slipAmount = 0f
             audioEngine.nosActive = false
         }
@@ -173,6 +211,7 @@ fun DrivingScreen(
     LaunchedEffect(level.id, level.mode, isPaused, showFullMap, levelCompleted, driftFinished) {
         if (isPaused || showFullMap || levelCompleted || driftFinished) {
             audioEngine.engineActive = false
+            audioEngine.sirenActive = false
             audioEngine.slipAmount = 0f
             return@LaunchedEffect
         }
@@ -180,6 +219,10 @@ fun DrivingScreen(
 
         var lastNanos = 0L
         var uiSyncTimer = 0f
+        var fpsAccum = 0f
+        var fpsFrames = 0
+        var prevBlinkOn = false
+        var refuelPopupCooldown = 0f
         var sensorBeepTimer = 0f
         var parkingHold = 0f
         var elapsed = telemetry.elapsedTime
@@ -193,10 +236,31 @@ fun DrivingScreen(
 
         while (true) {
             withFrameNanos { nanos ->
-                val dt = if (lastNanos == 0L) 0.016f else ((nanos - lastNanos) / 1_000_000_000f).coerceIn(0.001f, 0.05f)
+                val rawDt = if (lastNanos == 0L) 0.016f else ((nanos - lastNanos) / 1_000_000_000f).coerceIn(0.001f, 0.25f)
+                val dt = rawDt.coerceAtMost(0.05f)
                 lastNanos = nanos
+                fpsFrames++
+                fpsAccum += rawDt
+                if (fpsAccum >= 0.5f) {
+                    fpsDisplay = (fpsFrames / fpsAccum).toInt().coerceIn(1, 120)
+                    fpsFrames = 0
+                    fpsAccum = 0f
+                }
                 pulseTime += dt
                 elapsed += dt
+
+                // Authentic relay tick-tock click whenever hazard lights or turn signals blink!
+                val anySignal = hazardLights || leftBlinker || rightBlinker
+                val blinkNow = ((pulseTime * 2.5f).toInt() % 2) == 0
+                if (anySignal && blinkNow != prevBlinkOn) {
+                    audioEngine.triggerBlinkerTick(blinkNow)
+                }
+                prevBlinkOn = blinkNow
+
+                // Cancel cruise control if player presses brake or handbrake
+                if ((brakeDown.value || handbrakeDown.value) && cruiseTargetPx > 0f) {
+                    cruiseTargetPx = 0f
+                }
 
                 val steer = if (uiState.steeringMode == SteeringMode.WHEEL) {
                     wheelSteer.floatValue
@@ -211,12 +275,13 @@ fun DrivingScreen(
                     handbrake = handbrakeDown.value,
                     nos = nosDown.value,
                     revBlast = revBlastDown.value,
-                    gear = gear
+                    gear = gear,
+                    cruiseTargetSpeedPx = cruiseTargetPx
                 )
 
                 val events = PhysicsEngine.stepCar(carState, input, carSpec, tuning, level, uiState.weatherMode, vfx, dt)
-                PhysicsEngine.updateTraffic(level.trafficCars, carState, dt)
-                PhysicsEngine.updateNpcs(level.npcs, carState, dt, honking = hornActive)
+                PhysicsEngine.updateTraffic(level.trafficCars, carState, dt, sirenOrHighBeam = (strobeOn && sirenOn) || highBeamDown.value)
+                PhysicsEngine.updateNpcs(level.npcs, carState, dt, honking = hornActive || (strobeOn && sirenOn))
                 vfx.update(dt, uiState.weatherMode == WeatherMode.RAIN)
 
                 // Smooth trailing 3D chase camera yaw
@@ -231,7 +296,43 @@ fun DrivingScreen(
                 audioEngine.slipAmount = carState.slipAmount
                 audioEngine.nosActive = input.nos && carState.nosAmount > 0.02f && input.throttle > 0.1f
                 audioEngine.hornActive = hornActive
+                audioEngine.sirenActive = strobeOn && sirenOn
                 audioEngine.backfirePower = 0.45f + tuning.backfireLevel * 0.15f
+
+                if (refuelPopupCooldown > 0f) refuelPopupCooldown -= dt
+                if (events.refueled && refuelPopupCooldown <= 0f) {
+                    refuelPopupCooldown = 1.6f
+                    vfx.addPopup(carState.x, carState.y, "YAKIT / NOS / TAMİR!", 0xFF00E676)
+                }
+
+                // Active Free-Roam Checkpoint Mission tick
+                if (missionActive && missionWaypoints.isNotEmpty()) {
+                    missionTimeLeft -= dt
+                    val target = missionWaypoints.getOrNull(missionIndex)
+                    if (target != null) {
+                        val d = hypot(carState.x - target.second.first, carState.y - target.second.second)
+                        if (d < 85f) {
+                            audioEngine.triggerCheckpointChime()
+                            if (missionIndex + 1 >= missionWaypoints.size) {
+                                viewModel.awardSessionCash(missionRewardCash)
+                                vfx.addPopup(carState.x, carState.y, "GÖREV TAMAM! +₺$missionRewardCash", 0xFFFFD54F)
+                                audioEngine.triggerWinChime()
+                                showToast("GÖREV TAMAMLANDI! +${formatCash(missionRewardCash)}")
+                                missionActive = false
+                                missionWaypoints = emptyList()
+                            } else {
+                                missionIndex++
+                                missionTimeLeft += 14f
+                                vfx.addPopup(carState.x, carState.y, "NOKTA GEÇİLDİ! +14 SN", 0xFF00E5FF)
+                            }
+                        }
+                    }
+                    if (missionTimeLeft <= 0f && missionActive) {
+                        missionActive = false
+                        missionWaypoints = emptyList()
+                        showToast("SÜRE DOLDU! GÖREV İPTAL")
+                    }
+                }
 
                 if (events.backfireTriggered) {
                     backfires++
@@ -347,11 +448,16 @@ fun DrivingScreen(
                         driftTimeLeft = driftTimeLeft,
                         backfireCount = backfires,
                         collisionCount = collisions,
+                        health = carState.health,
                         parkingDistance = distToSpot,
                         parkingAngleDiffDeg = angErr,
                         isInsideParkingBay = inside,
                         parkingHoldProgress = (parkingHold / 1.1f).coerceIn(0f, 1f),
-                        elapsedTime = elapsed
+                        elapsedTime = elapsed,
+                        headlightsOn = headlightsOn,
+                        leftBlinker = leftBlinker,
+                        rightBlinker = rightBlinker,
+                        hazardLights = hazardLights
                     )
                 }
 
@@ -359,6 +465,10 @@ fun DrivingScreen(
             }
         }
     }
+
+    val activeMissionCoords: Pair<Float, Float>? = if (missionActive) {
+        missionWaypoints.getOrNull(missionIndex)?.second
+    } else null
 
     Box(modifier = Modifier.fillMaxSize().background(CarbonBlack)) {
         // FULL-SCREEN 3D PERSPECTIVE WORLD CANVAS
@@ -374,18 +484,53 @@ fun DrivingScreen(
                 timeOfDay = uiState.timeOfDay,
                 weather = uiState.weatherMode,
                 headlightsOn = headlightsOn,
-                leftBlinker = false,
-                rightBlinker = false,
+                leftBlinker = leftBlinker,
+                rightBlinker = rightBlinker,
                 hazardLights = hazardLights,
                 parkingAligned = parkingAligned,
                 parkingHoldProgress = telemetry.parkingHoldProgress,
                 pulseTime = pulseTime,
                 smoothedCamYaw = smoothedCamYaw,
-                hornActive = hornActive
+                hornActive = hornActive,
+                graphicsQuality = uiState.graphicsQuality,
+                fogLightsOn = fogLightsOn,
+                highBeamOn = highBeamDown.value,
+                strobeOn = strobeOn,
+                activeCheckpoint = activeMissionCoords
             )
         }
 
-        // LANDSCAPE HUD OVERLAY
+        // LANDSCAPE HUD OVERLAY (Hidden in clean Photo Mode)
+        if (photoMode) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .windowInsetsPadding(WindowInsets.safeDrawing)
+                    .padding(14.dp)
+            ) {
+                Surface(
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .height(48.dp)
+                        .clip(RoundedCornerShape(50))
+                        .clickable { photoMode = false }
+                        .testTag("btn_exit_photo"),
+                    color = Color(0xCC0C1118),
+                    shape = RoundedCornerShape(50),
+                    border = BorderStroke(1.2.dp, TurboCyan)
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Icon(Icons.Default.CameraAlt, null, tint = TurboCyan, modifier = Modifier.size(18.dp))
+                        Text("HUD AÇ", style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold), color = TextPrimary)
+                    }
+                }
+            }
+        } else {
+        val blinkVisualOn = ((pulseTime * 2.5f).toInt() % 2) == 0
         Box(
             modifier = Modifier
                 .fillMaxSize()
@@ -406,7 +551,7 @@ fun DrivingScreen(
                                 text = when (level.mode) {
                                     GameMode.PARKING -> "BÖLÜM ${level.id}"
                                     GameMode.DRIFT_ARENA -> "${telemetry.driftTimeLeft.toInt()} SN"
-                                    GameMode.FREE_ROAM -> "YAVUZELİ"
+                                    GameMode.FREE_ROAM -> if (level.id == 101) "GAZİANTEP" else "YAVUZELİ"
                                 },
                                 style = MaterialTheme.typography.labelMedium,
                                 color = NitroOrange
@@ -415,7 +560,7 @@ fun DrivingScreen(
                         }
                     }
 
-                    // Prominent Camera Switcher Pill showing active mode label
+                    // Prominent Camera Switcher Pill
                     Surface(
                         modifier = Modifier
                             .height(48.dp)
@@ -423,8 +568,7 @@ fun DrivingScreen(
                             .clickable {
                                 val entries = CameraViewMode.entries
                                 cameraMode = entries[(cameraMode.ordinal + 1) % entries.size]
-                                cameraToast = "KAMERA: ${cameraMode.label.uppercase()}"
-                                cameraToastTrigger++
+                                showToast("KAMERA: ${cameraMode.label.uppercase()}")
                             }
                             .testTag("btn_camera_mode"),
                         color = TurboCyan.copy(alpha = 0.24f),
@@ -432,9 +576,9 @@ fun DrivingScreen(
                         border = BorderStroke(1.3.dp, TurboCyan.copy(alpha = 0.78f))
                     ) {
                         Row(
-                            modifier = Modifier.padding(horizontal = 11.dp),
+                            modifier = Modifier.padding(horizontal = 10.dp),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
                             Icon(Icons.Default.Videocam, contentDescription = "Kamera Değiştir", tint = TurboCyan, modifier = Modifier.size(18.dp))
                             Text(
@@ -445,23 +589,62 @@ fun DrivingScreen(
                         }
                     }
 
-                    // Compact quick utility strip right alongside camera badge
-                    QuickHudIconChip(
-                        icon = when (uiState.timeOfDay) {
-                            TimeOfDay.DAY -> Icons.Default.WbSunny
-                            TimeOfDay.SUNSET -> Icons.Default.WbTwilight
-                            TimeOfDay.NIGHT -> Icons.Default.Nightlight
-                        },
-                        contentDescription = "Zaman",
-                        active = true,
-                        activeColor = CashGold,
-                        onClick = { viewModel.cycleTimeOfDay() },
-                        testTag = "btn_time_of_day"
-                    )
-                    QuickHudIconChip(Icons.Default.CloudQueue, "Yağmur", uiState.weatherMode == WeatherMode.RAIN, TurboCyan, { viewModel.toggleWeather() }, "btn_weather")
-                    QuickHudIconChip(Icons.Default.LightMode, "Far", headlightsOn, Color(0xFFFFF59D), { headlightsOn = !headlightsOn }, "btn_headlights")
-                    QuickHudIconChip(Icons.Default.Warning, "Dörtlü", hazardLights, NitroOrange, { hazardLights = !hazardLights }, "btn_hazards")
-                    QuickHudIconChip(Icons.Default.TouchApp, "Kontrol", uiState.steeringMode == SteeringMode.WHEEL, TurboCyan, { viewModel.toggleSteeringMode() }, "btn_steer_mode")
+                    // Graphics Quality Toggle Pill (ULTRA / NORMAL) + FPS readout
+                    val isUltra = uiState.graphicsQuality == GraphicsQuality.ULTRA
+                    val fpsColor = when {
+                        fpsDisplay >= 50 -> ParkEmerald
+                        fpsDisplay >= 30 -> CashGold
+                        else -> Color(0xFFFF5252)
+                    }
+                    Surface(
+                        modifier = Modifier
+                            .height(48.dp)
+                            .clip(RoundedCornerShape(50))
+                            .clickable { viewModel.toggleGraphicsQuality() }
+                            .testTag("btn_graphics_quality"),
+                        color = if (isUltra) NitroOrange.copy(alpha = 0.22f) else Color(0xCC0C1118),
+                        shape = RoundedCornerShape(50),
+                        border = BorderStroke(1.2.dp, if (isUltra) NitroOrange.copy(alpha = 0.85f) else AsphaltBorder)
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(horizontal = 9.dp),
+                            verticalArrangement = Arrangement.Center,
+                            horizontalAlignment = Alignment.CenterHorizontally
+                        ) {
+                            Text(
+                                text = uiState.graphicsQuality.label,
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold, fontSize = 9.sp),
+                                color = if (isUltra) NitroOrange else TextSecondary
+                            )
+                            Text(
+                                text = "$fpsDisplay FPS",
+                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 8.sp, fontWeight = FontWeight.SemiBold),
+                                color = fpsColor
+                            )
+                        }
+                    }
+
+                    // ARAÇ Quick Control Drawer Button (Far, Sarı Sis, Çakar, Siren, Zaman, Yağmur, Kontrol, Cruise, Tamir, Foto!)
+                    Surface(
+                        modifier = Modifier
+                            .height(48.dp)
+                            .clip(RoundedCornerShape(50))
+                            .clickable { showCarPanel = !showCarPanel }
+                            .testTag("btn_car_panel"),
+                        color = if (showCarPanel || strobeOn) Color(0xFF00B0FF).copy(alpha = 0.28f) else Color(0xCC0C1118),
+                        shape = RoundedCornerShape(50),
+                        border = BorderStroke(1.2.dp, if (showCarPanel || strobeOn) TurboCyan else AsphaltBorder)
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Icon(Icons.Default.Tune, contentDescription = "Araç Ayarları", tint = if (showCarPanel || strobeOn) TurboCyan else TextPrimary, modifier = Modifier.size(18.dp))
+                            Text("ARAÇ", style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold), color = TextPrimary)
+                        }
+                    }
+
                     QuickHudIconChip(
                         if (uiState.profile.soundEnabled) Icons.AutoMirrored.Filled.VolumeUp else Icons.AutoMirrored.Filled.VolumeOff,
                         "Ses",
@@ -472,9 +655,31 @@ fun DrivingScreen(
                     )
                 }
 
-                // Right: Interactive Minimap + Parking/Drift Pill
+                // Right: Interactive Minimap + Parking/Drift/Mission Pill
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.Top) {
-                    if (level.mode == GameMode.PARKING) {
+                    if (missionActive && missionWaypoints.isNotEmpty()) {
+                        val target = missionWaypoints.getOrNull(missionIndex)
+                        val distM = target?.let { hypot(carState.x - it.second.first, carState.y - it.second.second).toInt() } ?: 0
+                        Surface(
+                            color = Color(0xDD0C1520),
+                            shape = RoundedCornerShape(10.dp),
+                            border = BorderStroke(1.5.dp, Color(0xFF00E5FF))
+                        ) {
+                            Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                                Text(
+                                    "${missionIndex + 1}/${missionWaypoints.size} • ${missionTimeLeft.toInt()} SN",
+                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                                    color = Color(0xFF00E5FF)
+                                )
+                                Text(
+                                    "${target?.first ?: ""} (${distM}m)",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = CashGold,
+                                    maxLines = 1
+                                )
+                            }
+                        }
+                    } else if (level.mode == GameMode.PARKING) {
                         Surface(
                             color = Color(0xCC0C1118),
                             shape = RoundedCornerShape(10.dp),
@@ -498,7 +703,7 @@ fun DrivingScreen(
                         }
                     }
 
-                    // Tappable Minimap opens full interactive Yavuzeli Haritası
+                    // Tappable Minimap opens full interactive city map
                     Column(
                         horizontalAlignment = Alignment.CenterHorizontally,
                         modifier = Modifier
@@ -506,9 +711,9 @@ fun DrivingScreen(
                             .clickable { showFullMap = true }
                             .testTag("btn_open_map")
                     ) {
-                        Canvas(modifier = Modifier.size(86.dp)) {
+                        Canvas(modifier = Modifier.size(84.dp)) {
                             val _tick = frameTick
-                            drawMinimap(level, carState)
+                            drawMinimap(level, carState, activeMissionCoords)
                         }
                         Surface(
                             color = Color(0xD80E141E),
@@ -522,7 +727,11 @@ fun DrivingScreen(
                             ) {
                                 Icon(Icons.Default.Map, null, tint = TurboCyan, modifier = Modifier.size(11.dp))
                                 Text(
-                                    text = if (level.mode == GameMode.FREE_ROAM) "YAVUZELİ" else "HARİTA",
+                                    text = if (level.mode == GameMode.FREE_ROAM) {
+                                        if (level.id == 101) "GAZİANTEP" else "YAVUZELİ"
+                                    } else {
+                                        "HARİTA"
+                                    },
                                     style = MaterialTheme.typography.labelSmall.copy(fontSize = 8.5.sp, fontWeight = FontWeight.Bold),
                                     color = TextPrimary
                                 )
@@ -532,22 +741,141 @@ fun DrivingScreen(
                 }
             }
 
-            // Camera Switch Toast Banner
-            cameraToast?.let { msg ->
+            // PROMINENT SIGNAL BAR: SOL SİNYAL | DÖRTLÜ | SAĞ SİNYAL | SELEKTÖR (Right below top edge!)
+            Row(
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .padding(top = 52.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                val leftLit = blinkVisualOn && (leftBlinker || hazardLights)
+                val rightLit = blinkVisualOn && (rightBlinker || hazardLights)
+                val hazardLit = blinkVisualOn && hazardLights
+
                 Surface(
-                    modifier = Modifier.align(Alignment.TopCenter).padding(top = 56.dp),
-                    color = Color(0xE60C121C),
-                    shape = RoundedCornerShape(50),
-                    border = BorderStroke(1.5.dp, TurboCyan)
+                    modifier = Modifier
+                        .size(48.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .clickable {
+                            val next = !leftBlinker
+                            leftBlinker = next
+                            if (next) rightBlinker = false
+                            showToast(if (next) "SOL SİNYAL AÇIK" else "SOL SİNYAL KAPALI")
+                        }
+                        .testTag("btn_blinker_left"),
+                    color = if (leftLit) Color(0xFF00E676).copy(alpha = 0.38f) else Color(0xCC0C1118),
+                    shape = RoundedCornerShape(12.dp),
+                    border = BorderStroke(if (leftBlinker) 1.6.dp else 1.dp, if (leftLit) Color(0xFF00E676) else AsphaltBorder)
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            Icons.AutoMirrored.Filled.KeyboardArrowLeft,
+                            contentDescription = "Sol Sinyal",
+                            tint = if (leftLit) Color(0xFF00E676) else TextSecondary,
+                            modifier = Modifier.size(28.dp)
+                        )
+                    }
+                }
+
+                // DÖRTLÜ (4-Way Hazard Lights!)
+                Surface(
+                    modifier = Modifier
+                        .height(48.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .clickable {
+                            hazardLights = !hazardLights
+                            showToast(if (hazardLights) "DÖRTLÜLER AÇIK!" else "DÖRTLÜLER KAPALI")
+                        }
+                        .testTag("btn_hazards"),
+                    color = if (hazardLit) Color(0xFFFF1744).copy(alpha = 0.45f) else if (hazardLights) Color(0xDD4D1206) else Color(0xCC181214),
+                    shape = RoundedCornerShape(12.dp),
+                    border = BorderStroke(
+                        if (hazardLights) 2.dp else 1.2.dp,
+                        if (hazardLit) Color(0xFFFFD54F) else if (hazardLights) Color(0xFFFF5252) else Color(0xFFFF5252).copy(alpha = 0.55f)
+                    )
                 ) {
                     Row(
-                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 7.dp),
+                        modifier = Modifier.padding(horizontal = 12.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
                     ) {
-                        Icon(Icons.Default.Videocam, null, tint = TurboCyan, modifier = Modifier.size(16.dp))
-                        Text(msg, style = MaterialTheme.typography.labelLarge, color = TextPrimary)
+                        Icon(
+                            Icons.Default.Warning,
+                            contentDescription = "Dörtlü",
+                            tint = if (hazardLit) Color(0xFFFFE57F) else Color(0xFFFF5252),
+                            modifier = Modifier.size(19.dp)
+                        )
+                        Text(
+                            text = "DÖRTLÜ",
+                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                            color = if (hazardLit) Color(0xFFFFF8E1) else TextPrimary
+                        )
                     }
+                }
+
+                Surface(
+                    modifier = Modifier
+                        .size(48.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .clickable {
+                            val next = !rightBlinker
+                            rightBlinker = next
+                            if (next) leftBlinker = false
+                            showToast(if (next) "SAĞ SİNYAL AÇIK" else "SAĞ SİNYAL KAPALI")
+                        }
+                        .testTag("btn_blinker_right"),
+                    color = if (rightLit) Color(0xFF00E676).copy(alpha = 0.38f) else Color(0xCC0C1118),
+                    shape = RoundedCornerShape(12.dp),
+                    border = BorderStroke(if (rightBlinker) 1.6.dp else 1.dp, if (rightLit) Color(0xFF00E676) else AsphaltBorder)
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                            contentDescription = "Sağ Sinyal",
+                            tint = if (rightLit) Color(0xFF00E676) else TextSecondary,
+                            modifier = Modifier.size(28.dp)
+                        )
+                    }
+                }
+
+                // SELEKTÖR (Hold High-Beam Xenon Flash!)
+                HoldControlButton(
+                    onPressedChange = { pressed ->
+                        highBeamDown.value = pressed
+                        if (pressed) view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                    },
+                    modifier = Modifier.height(48.dp).width(68.dp).testTag("btn_highbeam"),
+                    color = Color(0xCC0C1622),
+                    activeColor = Color(0xFF00B0FF),
+                    borderColor = Color(0xFF00B0FF).copy(alpha = 0.7f),
+                    shape = RoundedCornerShape(12.dp)
+                ) { isDown ->
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+                        Icon(Icons.Default.Highlight, "Selektör", tint = if (isDown) CarbonBlack else Color(0xFF80D8FF), modifier = Modifier.size(16.dp))
+                        Text(
+                            "SEL",
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                            color = if (isDown) CarbonBlack else TextPrimary
+                        )
+                    }
+                }
+            }
+
+            // Toast Banner
+            cameraToast?.let { msg ->
+                Surface(
+                    modifier = Modifier.align(Alignment.TopCenter).padding(top = 106.dp),
+                    color = Color(0xE60C121C),
+                    shape = RoundedCornerShape(50),
+                    border = BorderStroke(1.3.dp, TurboCyan)
+                ) {
+                    Text(
+                        msg,
+                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                        color = TextPrimary,
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp)
+                    )
                 }
             }
 
@@ -568,35 +896,81 @@ fun DrivingScreen(
 
                 Row(
                     verticalAlignment = Alignment.Bottom,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    // Prominent thumb-accessible Horn (KORNA) button right next to tachometer
-                    HoldControlButton(
-                        onPressedChange = { pressed ->
-                            hornActive = pressed
-                            if (pressed) {
-                                audioEngine.triggerHornBurst(0.28f)
-                                view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                        // Free Roam Checkpoint Race Mission Button
+                        if (level.mode == GameMode.FREE_ROAM && level.landmarks.size >= 4) {
+                            Surface(
+                                modifier = Modifier
+                                    .height(48.dp)
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .clickable {
+                                        if (missionActive) {
+                                            missionActive = false
+                                            missionWaypoints = emptyList()
+                                            showToast("GÖREV İPTAL EDİLDİ")
+                                        } else {
+                                            val chosen = level.landmarks.shuffled().take(5).map {
+                                                it.name to (it.spawnX to it.spawnY)
+                                            }
+                                            missionWaypoints = chosen
+                                            missionIndex = 0
+                                            missionTimeLeft = 45f
+                                            missionRewardCash = 6000
+                                            missionActive = true
+                                            audioEngine.triggerCheckpointChime()
+                                            showToast("YARIŞ BAŞLADI! 5 NOKTA • ₺6.000")
+                                        }
+                                    }
+                                    .testTag("btn_mission"),
+                                color = if (missionActive) Color(0xFF00E5FF).copy(alpha = 0.28f) else Color(0xCC0D1824),
+                                shape = RoundedCornerShape(14.dp),
+                                border = BorderStroke(1.3.dp, Color(0xFF00E5FF).copy(alpha = if (missionActive) 1f else 0.6f))
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(horizontal = 10.dp),
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.Center
+                                ) {
+                                    Icon(Icons.Default.Flag, "Görev", tint = Color(0xFF00E5FF), modifier = Modifier.size(16.dp))
+                                    Text(
+                                        if (missionActive) "İPTAL" else "GÖREV",
+                                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 8.sp, fontWeight = FontWeight.Bold),
+                                        color = TextPrimary
+                                    )
+                                }
                             }
-                        },
-                        modifier = Modifier.size(58.dp).testTag("btn_horn"),
-                        color = Color(0xDD2E2307),
-                        activeColor = CashGold,
-                        borderColor = CashGold,
-                        shape = RoundedCornerShape(50)
-                    ) { isDown ->
-                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                            Icon(
-                                Icons.Default.NotificationsActive,
-                                contentDescription = "Korna",
-                                tint = if (isDown) CarbonBlack else CashGold,
-                                modifier = Modifier.size(22.dp)
-                            )
-                            Text(
-                                text = stringResource(R.string.hud_horn),
-                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 8.sp, fontWeight = FontWeight.Bold),
-                                color = if (isDown) CarbonBlack else TextPrimary
-                            )
+                        }
+
+                        // Prominent thumb-accessible Horn (KORNA) button
+                        HoldControlButton(
+                            onPressedChange = { pressed ->
+                                hornActive = pressed
+                                if (pressed) {
+                                    audioEngine.triggerHornBurst(0.28f)
+                                    view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                                }
+                            },
+                            modifier = Modifier.size(58.dp).testTag("btn_horn"),
+                            color = Color(0xDD2E2307),
+                            activeColor = CashGold,
+                            borderColor = CashGold,
+                            shape = RoundedCornerShape(50)
+                        ) { isDown ->
+                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                Icon(
+                                    Icons.Default.NotificationsActive,
+                                    contentDescription = "Korna",
+                                    tint = if (isDown) CarbonBlack else CashGold,
+                                    modifier = Modifier.size(22.dp)
+                                )
+                                Text(
+                                    text = stringResource(R.string.hud_horn),
+                                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 8.sp, fontWeight = FontWeight.Bold),
+                                    color = if (isDown) CarbonBlack else TextPrimary
+                                )
+                            }
                         }
                     }
 
@@ -616,6 +990,141 @@ fun DrivingScreen(
                     onNosChange = { nosDown.value = it },
                     onRevBlastChange = { revBlastDown.value = it }
                 )
+            }
+        }
+        } // end if (!photoMode)
+
+        // ARAÇ KONTROL PANELİ (Sleek side sheet — never blocks the road!)
+        if (showCarPanel && !photoMode) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .windowInsetsPadding(WindowInsets.safeDrawing)
+                    .padding(top = 60.dp, end = 12.dp, bottom = 12.dp),
+                contentAlignment = Alignment.TopEnd
+            ) {
+                Surface(
+                    color = Color(0xEB0E141E),
+                    shape = RoundedCornerShape(18.dp),
+                    border = BorderStroke(1.5.dp, TurboCyan.copy(alpha = 0.65f)),
+                    modifier = Modifier.width(296.dp)
+                ) {
+                    Column(
+                        modifier = Modifier.padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text("ARAÇ KONTROLLERİ", style = MaterialTheme.typography.titleMedium, color = TextPrimary)
+                            Surface(
+                                color = Color(0xFF232C3C),
+                                shape = CircleShape,
+                                modifier = Modifier.size(48.dp).clip(CircleShape).clickable { showCarPanel = false }
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(Icons.Default.Close, "Kapat", tint = TextPrimary, modifier = Modifier.size(18.dp))
+                                }
+                            }
+                        }
+
+                        // Condition / Fuel / Backfires readout
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                            Text("YAKIT: ${(telemetry.fuelAmount * 100).toInt()}%", style = MaterialTheme.typography.labelSmall, color = ParkEmerald)
+                            Text("DURUM: ${(telemetry.health * 100).toInt()}%", style = MaterialTheme.typography.labelSmall, color = if (telemetry.health > 0.5f) TurboCyan else Color(0xFFFF5252))
+                            Text("PATLAMA: ${telemetry.backfireCount}", style = MaterialTheme.typography.labelSmall, color = NitroOrange)
+                        }
+
+                        // Row 1: Far & Sarı Sis
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                            CarPanelToggleButton("FAR", Icons.Default.LightMode, headlightsOn, Color(0xFFFFF59D), Modifier.weight(1f)) {
+                                headlightsOn = !headlightsOn
+                            }
+                            CarPanelToggleButton("SARI SİS", Icons.Default.WbIridescent, fogLightsOn, Color(0xFFFFD600), Modifier.weight(1f)) {
+                                fogLightsOn = !fogLightsOn
+                            }
+                        }
+                        // Row 2: Çakar & Siren
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                            CarPanelToggleButton("ÇAKAR", Icons.Default.Warning, strobeOn, Color(0xFFFF1744), Modifier.weight(1f)) {
+                                strobeOn = !strobeOn
+                                if (!strobeOn) sirenOn = false
+                            }
+                            CarPanelToggleButton("SİREN", Icons.Default.NotificationsActive, strobeOn && sirenOn, Color(0xFF00B0FF), Modifier.weight(1f)) {
+                                if (!strobeOn) strobeOn = true
+                                sirenOn = !sirenOn
+                            }
+                        }
+                        // Row 3: Zaman & Yağmur
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                            CarPanelToggleButton(
+                                label = uiState.timeOfDay.label.uppercase(),
+                                icon = when (uiState.timeOfDay) {
+                                    TimeOfDay.DAY -> Icons.Default.WbSunny
+                                    TimeOfDay.SUNSET -> Icons.Default.WbTwilight
+                                    TimeOfDay.NIGHT -> Icons.Default.Nightlight
+                                },
+                                active = true,
+                                accent = CashGold,
+                                modifier = Modifier.weight(1f)
+                            ) { viewModel.cycleTimeOfDay() }
+                            CarPanelToggleButton(
+                                label = if (uiState.weatherMode == WeatherMode.RAIN) "YAĞMUR" else "AÇIK",
+                                icon = Icons.Default.CloudQueue,
+                                active = uiState.weatherMode == WeatherMode.RAIN,
+                                accent = TurboCyan,
+                                modifier = Modifier.weight(1f)
+                            ) { viewModel.toggleWeather() }
+                        }
+                        // Row 4: Direksiyon & Hız Sabitleyici
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                            CarPanelToggleButton(
+                                label = if (uiState.steeringMode == SteeringMode.WHEEL) "DİREKSİYON" else "TUŞLAR",
+                                icon = Icons.Default.TouchApp,
+                                active = uiState.steeringMode == SteeringMode.WHEEL,
+                                accent = TurboCyan,
+                                modifier = Modifier.weight(1f)
+                            ) { viewModel.toggleSteeringMode() }
+                            CarPanelToggleButton(
+                                label = if (cruiseTargetPx > 0f) "SABİT ${(cruiseTargetPx * 0.44f).toInt()}" else "HIZ SABİT",
+                                icon = Icons.Default.Speed,
+                                active = cruiseTargetPx > 0f,
+                                accent = ParkEmerald,
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                if (cruiseTargetPx > 0f) {
+                                    cruiseTargetPx = 0f
+                                    showToast("HIZ SABİTLEME KAPALI")
+                                } else if (carState.speedKmh >= 18) {
+                                    cruiseTargetPx = carState.speedPx
+                                    showToast("SABİTLENDİ: ${carState.speedKmh} KM/H")
+                                } else {
+                                    showToast("EN AZ 18 KM/H HIZ GEREKLİ")
+                                }
+                            }
+                        }
+                        // Row 5: Tamir & Foto Modu
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                            CarPanelToggleButton("TAMİR / YOL", Icons.Default.Build, false, ParkEmerald, Modifier.weight(1f)) {
+                                carState.health = 1f
+                                carState.fuelAmount = 1f
+                                carState.nosAmount = 1f
+                                carState.vx = 0f
+                                carState.vy = 0f
+                                carState.angularVel = 0f
+                                vfx.addPopup(carState.x, carState.y, "TAMİR EDİLDİ!", 0xFF00E676)
+                                audioEngine.triggerCheckpointChime()
+                                showCarPanel = false
+                            }
+                            CarPanelToggleButton("FOTO MODU", Icons.Default.CameraAlt, false, NitroOrange, Modifier.weight(1f)) {
+                                showCarPanel = false
+                                photoMode = true
+                            }
+                        }
+                    }
+                }
             }
         }
 
@@ -643,22 +1152,66 @@ fun DrivingScreen(
                             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 Icon(Icons.Default.Map, null, tint = TurboCyan, modifier = Modifier.size(22.dp))
                                 Text(
-                                    text = if (level.mode == GameMode.FREE_ROAM) "YAVUZELİ HARİTASI • GAZİANTEP" else level.title.uppercase(),
+                                    text = when {
+                                        level.mode != GameMode.FREE_ROAM -> level.title.uppercase()
+                                        level.id == 101 -> "GAZİANTEP MERKEZ HARİTASI"
+                                        else -> "YAVUZELİ HARİTASI • GAZİANTEP"
+                                    },
                                     style = MaterialTheme.typography.titleLarge,
                                     color = TextPrimary
                                 )
                             }
-                            Surface(
-                                color = Color(0xFF232C3C),
-                                shape = CircleShape,
-                                modifier = Modifier
-                                    .size(48.dp)
-                                    .clip(CircleShape)
-                                    .clickable { showFullMap = false }
-                                    .testTag("btn_close_map")
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
-                                Box(contentAlignment = Alignment.Center) {
-                                    Icon(Icons.Default.Close, "Kapat", tint = TextPrimary)
+                                if (level.mode == GameMode.FREE_ROAM) {
+                                    FreeRoamMapId.entries.forEach { mapId ->
+                                        val isCurrent = (mapId == FreeRoamMapId.GAZIANTEP && level.id == 101) ||
+                                            (mapId == FreeRoamMapId.YAVUZELI && level.id != 101)
+                                        Surface(
+                                            modifier = Modifier
+                                                .height(48.dp)
+                                                .clip(RoundedCornerShape(12.dp))
+                                                .clickable {
+                                                    if (!isCurrent) {
+                                                        viewModel.switchFreeRoamMap(mapId)
+                                                    }
+                                                    showFullMap = false
+                                                }
+                                                .testTag("btn_switch_map_${mapId.name.lowercase()}"),
+                                            color = if (isCurrent) TurboCyan.copy(alpha = 0.25f) else Color(0xFF1A2230),
+                                            shape = RoundedCornerShape(12.dp),
+                                            border = BorderStroke(
+                                                if (isCurrent) 1.5.dp else 1.dp,
+                                                if (isCurrent) TurboCyan else AsphaltBorder
+                                            )
+                                        ) {
+                                            Box(
+                                                modifier = Modifier.padding(horizontal = 12.dp),
+                                                contentAlignment = Alignment.Center
+                                            ) {
+                                                Text(
+                                                    text = mapId.shortLabel,
+                                                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                                                    color = if (isCurrent) TurboCyan else TextSecondary
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                                Surface(
+                                    color = Color(0xFF232C3C),
+                                    shape = CircleShape,
+                                    modifier = Modifier
+                                        .size(48.dp)
+                                        .clip(CircleShape)
+                                        .clickable { showFullMap = false }
+                                        .testTag("btn_close_map")
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Icon(Icons.Default.Close, "Kapat", tint = TextPrimary)
+                                    }
                                 }
                             }
                         }
@@ -667,7 +1220,7 @@ fun DrivingScreen(
                             Box(modifier = Modifier.weight(1.65f).fillMaxHeight()) {
                                 Canvas(modifier = Modifier.fillMaxSize()) {
                                     val _tick = frameTick
-                                    drawFullMap(level, carState)
+                                    drawFullMap(level, carState, activeMissionCoords)
                                 }
                             }
 
@@ -797,6 +1350,40 @@ private fun OverlayDialogCard(
                 Spacer(Modifier.height(2.dp))
                 content()
             }
+        }
+    }
+}
+
+@Composable
+private fun CarPanelToggleButton(
+    label: String,
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    active: Boolean,
+    accent: Color,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit
+) {
+    Surface(
+        modifier = modifier
+            .height(48.dp)
+            .clip(RoundedCornerShape(11.dp))
+            .clickable(onClick = onClick),
+        color = if (active) accent.copy(alpha = 0.24f) else Color(0xFF1A2230),
+        shape = RoundedCornerShape(11.dp),
+        border = BorderStroke(if (active) 1.4.dp else 1.dp, if (active) accent else AsphaltBorder)
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(5.dp, Alignment.CenterHorizontally)
+        ) {
+            Icon(icon, contentDescription = label, tint = if (active) accent else TextSecondary, modifier = Modifier.size(16.dp))
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold, fontSize = 9.5.sp),
+                color = if (active) TextPrimary else TextSecondary,
+                maxLines = 1
+            )
         }
     }
 }

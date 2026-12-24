@@ -28,6 +28,7 @@ class GameAudioEngine {
     @Volatile var slipAmount: Float = 0f
     @Volatile var nosActive: Boolean = false
     @Volatile var hornActive: Boolean = false
+    @Volatile var sirenActive: Boolean = false
     @Volatile var backfirePower: Float = 0.8f // 0.3..1.5
 
     // One-shot trigger counters/timers (in samples)
@@ -37,9 +38,12 @@ class GameAudioEngine {
     @Volatile private var impactSamplesLeft: Int = 0
     @Volatile private var impactPeak: Float = 0.8f
     @Volatile private var chimeSamplesLeft: Int = 0
+    @Volatile private var checkpointChimeSamplesLeft: Int = 0
     @Volatile private var sensorBeepSamplesLeft: Int = 0
     @Volatile private var sensorBeepFreq: Float = 950f
     @Volatile private var hornBurstSamplesLeft: Int = 0
+    @Volatile private var blinkerTickSamplesLeft: Int = 0
+    @Volatile private var blinkerTickFreq: Float = 1280f
 
     fun start() {
         if (running) return
@@ -84,7 +88,10 @@ class GameAudioEngine {
             var turboPhase = 0.0
             var hornPhase1 = 0.0
             var hornPhase2 = 0.0
+            var sirenPhase = 0.0
+            var sirenSweep = 0.0
             var chimePos = 0
+            var checkpointPos = 0
             var prevNoise = 0f
             var smoothedRpm = 950f
             val twoPi = 2.0 * PI
@@ -194,10 +201,39 @@ class GameAudioEngine {
                         if (hornBurstSamplesLeft > 0) hornBurstSamplesLeft--
                     }
 
+                    // Çakar / Polis siren wail (smooth 680Hz - 980Hz oscillation)
+                    if (sirenActive) {
+                        sirenSweep += twoPi * 1.45 / sampleRate
+                        if (sirenSweep > twoPi) sirenSweep -= twoPi
+                        val sFreq = 830.0 + sin(sirenSweep) * 165.0
+                        sirenPhase += twoPi * sFreq / sampleRate
+                        if (sirenPhase > twoPi) sirenPhase -= twoPi
+                        val rawSiren = sin(sirenPhase).toFloat() + sin(sirenPhase * 2.0).toFloat() * 0.15f
+                        sample += rawSiren * 0.12f
+                    }
+
+                    // Authentic hazard / turn-signal electromechanical relay tick-tock
+                    if (blinkerTickSamplesLeft > 0) {
+                        val total = (sampleRate * 0.024f).toInt()
+                        val env = (blinkerTickSamplesLeft.toFloat() / total.toFloat()).coerceIn(0f, 1f)
+                        sample += sin(blinkerTickSamplesLeft * twoPi * blinkerTickFreq / sampleRate).toFloat() * env * env * 0.14f
+                        blinkerTickSamplesLeft--
+                    }
+
                     // Parking sensor beep
                     if (sensorBeepSamplesLeft > 0) {
                         sample += sin(sensorBeepSamplesLeft * twoPi * sensorBeepFreq / sampleRate).toFloat() * 0.08f
                         sensorBeepSamplesLeft--
+                    }
+
+                    // Checkpoint pickup double-ding chime
+                    if (checkpointChimeSamplesLeft > 0) {
+                        val idx = checkpointPos++
+                        val f = if (idx < sampleRate / 12) 783.99f else 1174.66f
+                        val env = (checkpointChimeSamplesLeft.toFloat() / (sampleRate * 0.28f)).coerceIn(0f, 1f)
+                        sample += sin(idx * twoPi * f / sampleRate).toFloat() * env * 0.19f
+                        checkpointChimeSamplesLeft--
+                        if (checkpointChimeSamplesLeft == 0) checkpointPos = 0
                     }
 
                     // Victory fanfare chime
@@ -260,6 +296,15 @@ class GameAudioEngine {
         if (hornBurstSamplesLeft < target) {
             hornBurstSamplesLeft = target
         }
+    }
+
+    fun triggerBlinkerTick(isOn: Boolean) {
+        blinkerTickFreq = if (isOn) 1380f else 980f
+        blinkerTickSamplesLeft = (sampleRate * 0.024f).toInt()
+    }
+
+    fun triggerCheckpointChime() {
+        checkpointChimeSamplesLeft = (sampleRate * 0.28f).toInt()
     }
 
     fun triggerWinChime() {

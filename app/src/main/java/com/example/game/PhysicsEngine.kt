@@ -19,7 +19,8 @@ data class ControlInput(
     val handbrake: Boolean = false,
     val nos: Boolean = false,
     val revBlast: Boolean = false,
-    val gear: Gear = Gear.DRIVE
+    val gear: Gear = Gear.DRIVE,
+    val cruiseTargetSpeedPx: Float = 0f
 )
 
 data class PlayerCarState(
@@ -160,7 +161,14 @@ object PhysicsEngine {
                 car.reversingVisual = false
             }
             Gear.DRIVE -> {
-                val thrust = accelBase * input.throttle
+                val effectiveThrottle = if (input.throttle > 0.05f) {
+                    input.throttle
+                } else if (input.cruiseTargetSpeedPx > 12f && input.brake < 0.05f && !input.handbrake) {
+                    ((input.cruiseTargetSpeedPx - vForward) / 95f).coerceIn(0f, 0.78f)
+                } else {
+                    0f
+                }
+                val thrust = accelBase * effectiveThrottle
                 vForward += thrust * clampedDt
                 if (input.nos && car.nosAmount > 0.02f && input.throttle > 0.1f) {
                     nosFiring = true
@@ -308,6 +316,13 @@ object PhysicsEngine {
         car.prevRearRightX = rrX
         car.prevRearRightY = rrY
         car.hasPrevTirePos = true
+
+        // Subtle radiator steam puff if car health is low (< 48%)
+        if (car.health < 0.48f && Random.nextFloat() < clampedDt * 8f) {
+            val hoodX = car.x + newCos * (spec.length * 0.34f)
+            val hoodY = car.y + newSin * (spec.length * 0.34f)
+            vfx.emitTireSmoke(hoodX, hoodY, car.vx * 0.25f, car.vy * 0.25f, 0.35f)
+        }
 
         // =====================================================
         // EXAGGERATED EXHAUST FLAME & POP-AND-BANG ENGINE
@@ -501,13 +516,14 @@ object PhysicsEngine {
             }
         }
 
-        // Fuel station zone check
+        // Fuel & Auto-Repair station zone check
         var refueled = false
         for (fz in level.fuelZones) {
-            if (hypot(car.x - fz.x, car.y - fz.y) < fz.radius && car.speedKmh < 12) {
-                if (car.fuelAmount < 0.99f || car.nosAmount < 0.99f) {
+            if (hypot(car.x - fz.x, car.y - fz.y) < fz.radius && car.speedKmh < 14) {
+                if (car.fuelAmount < 0.99f || car.nosAmount < 0.99f || car.health < 0.99f) {
                     car.fuelAmount = (car.fuelAmount + clampedDt * 0.55f).coerceAtMost(1f)
                     car.nosAmount = (car.nosAmount + clampedDt * 0.85f).coerceAtMost(1f)
+                    car.health = (car.health + clampedDt * 0.65f).coerceAtMost(1f)
                     refueled = true
                 }
             }
@@ -529,34 +545,101 @@ object PhysicsEngine {
         )
     }
 
-    fun updateTraffic(trafficCars: List<TrafficCar>, player: PlayerCarState, dt: Float) {
+    fun updateTraffic(
+        trafficCars: List<TrafficCar>,
+        player: PlayerCarState,
+        dt: Float,
+        sirenOrHighBeam: Boolean = false
+    ) {
         val clampedDt = dt.coerceIn(0.001f, 0.05f)
-        for (tc in trafficCars) {
+        for (i in trafficCars.indices) {
+            val tc = trafficCars[i]
             if (tc.path.isEmpty()) continue
             val wp = tc.path[tc.waypointIdx % tc.path.size]
             val dx = wp.x - tc.x
             val dy = wp.y - tc.y
             val dist = hypot(dx, dy)
-            if (dist < 42f) {
+            val turnTrigger = when (tc.driverSkill) {
+                DriverSkill.GOOD -> 46f
+                DriverSkill.NORMAL -> 42f
+                DriverSkill.BAD -> 62f // takes wider sloppy corners
+            }
+            if (dist < turnTrigger) {
                 tc.waypointIdx = (tc.waypointIdx + 1) % tc.path.size
             }
-            val desiredAngle = atan2(dy, dx)
+
+            // BAD drivers weave slightly inside their lane; GOOD drivers track cleanly
+            tc.swervePhase += clampedDt * (if (tc.driverSkill == DriverSkill.BAD) 2.2f else 0.7f)
+            val swayAmt = when (tc.driverSkill) {
+                DriverSkill.GOOD -> 0f
+                DriverSkill.NORMAL -> sin(tc.swervePhase) * 0.04f
+                DriverSkill.BAD -> sin(tc.swervePhase) * 0.24f + cos(tc.swervePhase * 1.9f) * 0.10f
+            }
+
+            val desiredAngle = atan2(dy, dx) + swayAmt
             var angleDiff = desiredAngle - tc.angle
             while (angleDiff > PI) angleDiff -= (2 * PI).toFloat()
             while (angleDiff < -PI) angleDiff += (2 * PI).toFloat()
-            tc.angle += angleDiff * (clampedDt * 4.5f).coerceAtMost(1f)
+            val steerRate = when (tc.driverSkill) {
+                DriverSkill.GOOD -> 5.2f
+                DriverSkill.NORMAL -> 4.3f
+                DriverSkill.BAD -> 3.4f
+            }
+            tc.angle += angleDiff * (clampedDt * steerRate).coerceAtMost(1f)
 
-            // Simple player proximity brake
+            val fx = cos(tc.angle)
+            val fy = sin(tc.angle)
+
+            // Check player proximity ahead
             val pdx = player.x - tc.x
             val pdy = player.y - tc.y
             val pDist = hypot(pdx, pdy)
-            val forwardDot = pdx * cos(tc.angle) + pdy * sin(tc.angle)
-            tc.braking = pDist < 140f && forwardDot > 20f
+            val pFwd = pdx * fx + pdy * fy
+            val pLat = abs(-pdx * fy + pdy * fx)
+            val reactDist = when (tc.driverSkill) {
+                DriverSkill.GOOD -> 190f
+                DriverSkill.NORMAL -> 145f
+                DriverSkill.BAD -> 92f // brakes super late!
+            }
+            var mustBrake = pDist < reactDist && pFwd > 18f && pLat < (if (tc.driverSkill == DriverSkill.BAD) 36f else 54f)
 
-            val targetSpd = if (tc.braking) 0f else tc.targetSpeed
-            tc.speed += (targetSpd - tc.speed) * (clampedDt * 4f).coerceAtMost(1f)
-            tc.x += cos(tc.angle) * tc.speed * clampedDt
-            tc.y += sin(tc.angle) * tc.speed * clampedDt
+            // Car-to-car traffic awareness
+            if (!mustBrake) {
+                for (j in trafficCars.indices) {
+                    if (i == j) continue
+                    val other = trafficCars[j]
+                    val odx = other.x - tc.x
+                    val ody = other.y - tc.y
+                    val oDist = hypot(odx, ody)
+                    val oFwd = odx * fx + ody * fy
+                    val oLat = abs(-odx * fy + ody * fx)
+                    val followDist = if (tc.driverSkill == DriverSkill.GOOD) 165f else if (tc.driverSkill == DriverSkill.NORMAL) 128f else 82f
+                    if (oDist < followDist && oFwd > 16f && oLat < 40f) {
+                        mustBrake = true
+                        break
+                    }
+                }
+            }
+
+            if (mustBrake && tc.driverSkill == DriverSkill.BAD && tc.speed > 95f) {
+                tc.hazardTimer = 1.1f
+            } else if (tc.hazardTimer > 0f) {
+                tc.hazardTimer = (tc.hazardTimer - clampedDt).coerceAtLeast(0f)
+            }
+
+            // Cars yield slightly & flash hazards if player blasts siren/highbeam behind them!
+            val pBackDist = hypot(player.x - tc.x, player.y - tc.y)
+            if (sirenOrHighBeam && pBackDist < 260f && pFwd < 0f && pLat < 70f) {
+                tc.hazardTimer = maxOf(tc.hazardTimer, 0.5f)
+            }
+            tc.braking = mustBrake
+            val speedJitter = if (tc.driverSkill == DriverSkill.BAD) (1f + sin(tc.swervePhase * 0.65f) * 0.18f) else 1f
+            val yieldFactor = if (sirenOrHighBeam && pBackDist < 260f && pFwd < 0f && pLat < 70f) 0.55f else 1f
+            val targetSpd = if (tc.braking) 0f else (tc.targetSpeed * speedJitter * yieldFactor)
+            val accelRate = if (tc.driverSkill == DriverSkill.BAD) (if (tc.braking) 7.5f else 3.2f) else 4.2f
+            tc.speed += (targetSpd - tc.speed) * (clampedDt * accelRate).coerceAtMost(1f)
+            tc.x += fx * tc.speed * clampedDt
+            tc.y += fy * tc.speed * clampedDt
         }
     }
 

@@ -1,5 +1,6 @@
 package com.example.ui
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
@@ -18,6 +19,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -25,15 +27,21 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.VolumeOff
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.Build
+import androidx.compose.material.icons.filled.CardGiftcard
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DirectionsCar
 import androidx.compose.material.icons.filled.LocalFireDepartment
 import androidx.compose.material.icons.filled.LocalParking
 import androidx.compose.material.icons.filled.Map
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.WifiOff
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -55,11 +63,15 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.R
 import com.example.data.CarSpec
 import com.example.data.CarTuning
+import com.example.data.DailyRewardSchedule
+import com.example.data.DailyRewardStatus
+import com.example.data.FreeRoamMapId
 import com.example.data.formatCash
 import com.example.game.Renderer3D.render3DShowroomCar
 import com.example.game.VfxEngine
@@ -79,6 +91,10 @@ fun MainMenuScreen(
     uiState: MainUiState,
     onOpenLevels: () -> Unit,
     onStartFreeRoam: () -> Unit,
+    onSwitchMap: (FreeRoamMapId) -> Unit,
+    onOpenDailyReward: () -> Unit,
+    onClaimDailyReward: () -> Unit,
+    onDismissDailyReward: () -> Unit,
     onStartDrift: () -> Unit,
     onOpenGarage: () -> Unit,
     onToggleSound: () -> Unit
@@ -163,6 +179,37 @@ fun MainMenuScreen(
                         )
                     }
                     Surface(
+                        color = if (uiState.dailyRewardStatus.canClaim) CashGold.copy(alpha = 0.22f) else Color(0xCC171E2A),
+                        shape = CircleShape,
+                        border = BorderStroke(
+                            if (uiState.dailyRewardStatus.canClaim) 1.5.dp else 1.dp,
+                            if (uiState.dailyRewardStatus.canClaim) CashGold else AsphaltBorder
+                        )
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            IconButton(
+                                onClick = onOpenDailyReward,
+                                modifier = Modifier.testTag("btn_daily_reward")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.CardGiftcard,
+                                    contentDescription = "Günlük Ödül",
+                                    tint = if (uiState.dailyRewardStatus.canClaim) CashGold else TextSecondary
+                                )
+                            }
+                            if (uiState.dailyRewardStatus.canClaim) {
+                                Box(
+                                    modifier = Modifier
+                                        .align(Alignment.TopEnd)
+                                        .padding(top = 8.dp, end = 8.dp)
+                                        .size(9.dp)
+                                        .clip(CircleShape)
+                                        .background(RedlineCrimson)
+                                )
+                            }
+                        }
+                    }
+                    Surface(
                         color = Color(0xCC171E2A),
                         shape = CircleShape,
                         border = BorderStroke(1.dp, AsphaltBorder)
@@ -225,14 +272,58 @@ fun MainMenuScreen(
                     }
                 }
 
-                // RIGHT: 2x2 Mode Selection Grid
+                // RIGHT: Map Selector + 2x2 Mode Selection Grid
                 Column(
                     modifier = Modifier.weight(1f).fillMaxHeight(),
-                    verticalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterVertically)
+                    verticalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterVertically)
                 ) {
+                    // Active Free-Roam City Switcher Bar (Yavuzeli / Gaziantep)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        FreeRoamMapId.entries.forEach { mapId ->
+                            val selected = uiState.activeFreeRoamMap == mapId
+                            Surface(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(48.dp)
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .clickable { onSwitchMap(mapId) }
+                                    .testTag("btn_map_select_${mapId.name.lowercase()}"),
+                                color = if (selected) TurboCyan.copy(alpha = 0.22f) else Color(0xCC141B26),
+                                shape = RoundedCornerShape(12.dp),
+                                border = BorderStroke(
+                                    width = if (selected) 1.5.dp else 1.dp,
+                                    color = if (selected) TurboCyan else AsphaltBorder
+                                )
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Map,
+                                        contentDescription = null,
+                                        tint = if (selected) TurboCyan else TextSecondary,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Text(
+                                        text = mapId.shortLabel,
+                                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                                        color = if (selected) TextPrimary else TextSecondary,
+                                        maxLines = 1
+                                    )
+                                }
+                            }
+                        }
+                    }
+
                     Row(
                         modifier = Modifier.fillMaxWidth().weight(1f),
-                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
                         MenuModeCard(
                             title = stringResource(R.string.menu_play_parking),
@@ -244,7 +335,7 @@ fun MainMenuScreen(
                         )
                         MenuModeCard(
                             title = stringResource(R.string.menu_play_freeroam),
-                            subtitle = stringResource(R.string.menu_play_freeroam_sub),
+                            subtitle = uiState.activeFreeRoamMap.title,
                             icon = Icons.Default.Map,
                             accent = TurboCyan,
                             onClick = onStartFreeRoam,
@@ -253,7 +344,7 @@ fun MainMenuScreen(
                     }
                     Row(
                         modifier = Modifier.fillMaxWidth().weight(1f),
-                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
                         MenuModeCard(
                             title = stringResource(R.string.menu_play_drift),
@@ -271,6 +362,198 @@ fun MainMenuScreen(
                             onClick = onOpenGarage,
                             modifier = Modifier.weight(1f).fillMaxHeight().testTag("btn_mode_garage")
                         )
+                    }
+                }
+            }
+        }
+
+        if (uiState.showDailyRewardDialog) {
+            DailyRewardDialog(
+                status = uiState.dailyRewardStatus,
+                onClaim = onClaimDailyReward,
+                onDismiss = onDismissDailyReward
+            )
+        }
+    }
+}
+
+@Composable
+private fun DailyRewardDialog(
+    status: DailyRewardStatus,
+    onClaim: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    BackHandler { onDismiss() }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color(0xC805070B))
+            .windowInsetsPadding(WindowInsets.safeDrawing)
+            .padding(16.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Surface(
+            color = Color(0xF5121824),
+            shape = RoundedCornerShape(22.dp),
+            border = BorderStroke(1.5.dp, CashGold.copy(alpha = 0.75f)),
+            modifier = Modifier.fillMaxWidth().widthIn(max = 580.dp)
+        ) {
+            Column(
+                modifier = Modifier.padding(18.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(38.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(CashGold.copy(alpha = 0.2f)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(Icons.Default.CardGiftcard, null, tint = CashGold, modifier = Modifier.size(22.dp))
+                        }
+                        Column {
+                            Text("GÜNLÜK PARA ÖDÜLÜ", style = MaterialTheme.typography.titleLarge, color = TextPrimary)
+                            Text(
+                                text = "Seri: ${status.currentStreak}/7 gün",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = TurboCyan
+                            )
+                        }
+                    }
+                    Surface(
+                        color = Color(0xFF232C3C),
+                        shape = CircleShape,
+                        modifier = Modifier
+                            .size(48.dp)
+                            .clip(CircleShape)
+                            .clickable(onClick = onDismiss)
+                            .testTag("btn_close_daily_reward")
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(Icons.Default.Close, contentDescription = "Kapat", tint = TextPrimary)
+                        }
+                    }
+                }
+
+                if (status.streakWasReset) {
+                    Surface(
+                        color = RedlineCrimson.copy(alpha = 0.18f),
+                        shape = RoundedCornerShape(10.dp),
+                        border = BorderStroke(1.dp, RedlineCrimson.copy(alpha = 0.6f)),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = "1 gün ara verdin, günlük seri sıfırlandı! Gün 1 ödülünü tekrar al.",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = Color(0xFFFF8A9A),
+                            textAlign = TextAlign.Center,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)
+                        )
+                    }
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    DailyRewardSchedule.rewards.forEachIndexed { index, reward ->
+                        val dayNum = index + 1
+                        val isClaimed = if (status.canClaim) {
+                            dayNum <= status.currentStreak
+                        } else {
+                            dayNum <= status.currentStreak
+                        }
+                        val isTodayTarget = status.canClaim && dayNum == status.nextDayNumber
+                        val borderColor = when {
+                            isTodayTarget -> CashGold
+                            isClaimed -> ParkEmerald
+                            else -> AsphaltBorder
+                        }
+                        val bgColor = when {
+                            isTodayTarget -> CashGold.copy(alpha = 0.2f)
+                            isClaimed -> ParkEmerald.copy(alpha = 0.14f)
+                            else -> Color(0xFF1A2230)
+                        }
+
+                        Surface(
+                            modifier = Modifier.weight(1f),
+                            color = bgColor,
+                            shape = RoundedCornerShape(12.dp),
+                            border = BorderStroke(if (isTodayTarget) 1.8.dp else 1.dp, borderColor)
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(vertical = 8.dp, horizontal = 3.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Text(
+                                    text = "G$dayNum",
+                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                                    color = if (isTodayTarget) CashGold else if (isClaimed) ParkEmerald else TextSecondary
+                                )
+                                Icon(
+                                    imageVector = if (isClaimed) Icons.Default.CheckCircle else Icons.Default.CardGiftcard,
+                                    contentDescription = null,
+                                    tint = when {
+                                        isClaimed -> ParkEmerald
+                                        isTodayTarget -> CashGold
+                                        else -> TextSecondary
+                                    },
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Text(
+                                    text = formatCash(reward),
+                                    style = MaterialTheme.typography.labelSmall.copy(
+                                        fontSize = 9.sp,
+                                        fontWeight = if (isTodayTarget) FontWeight.Bold else FontWeight.Medium
+                                    ),
+                                    color = if (isTodayTarget) TextPrimary else TextSecondary,
+                                    maxLines = 1
+                                )
+                            }
+                        }
+                    }
+                }
+
+                if (status.canClaim) {
+                    Button(
+                        onClick = onClaim,
+                        colors = ButtonDefaults.buttonColors(containerColor = CashGold, contentColor = CarbonBlack),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp)
+                            .testTag("btn_claim_daily_reward")
+                    ) {
+                        Text(
+                            text = "ÖDÜLÜ AL (+${formatCash(status.rewardCash)})",
+                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold)
+                        )
+                    }
+                } else {
+                    Text(
+                        text = "Bugünkü ödül alındı, yarın tekrar gel!",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = ParkEmerald
+                    )
+                    OutlinedButton(
+                        onClick = onDismiss,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp)
+                            .testTag("btn_daily_done")
+                    ) {
+                        Text("TAMAM", color = TextPrimary, fontWeight = FontWeight.Bold)
                     }
                 }
             }
@@ -317,21 +600,21 @@ private fun MenuModeCard(
             modifier = Modifier
                 .fillMaxSize()
                 .background(Brush.linearGradient(listOf(accent.copy(alpha = 0.20f), Color.Transparent)))
-                .padding(14.dp),
+                .padding(12.dp),
             contentAlignment = Alignment.CenterStart
         ) {
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Box(
                     modifier = Modifier
-                        .size(40.dp)
+                        .size(34.dp)
                         .clip(RoundedCornerShape(10.dp))
                         .background(accent.copy(alpha = 0.2f)),
                     contentAlignment = Alignment.Center
                 ) {
-                    Icon(icon, contentDescription = null, tint = accent, modifier = Modifier.size(24.dp))
+                    Icon(icon, contentDescription = null, tint = accent, modifier = Modifier.size(20.dp))
                 }
-                Text(title, style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold), color = TextPrimary, maxLines = 1)
-                Text(subtitle, style = MaterialTheme.typography.bodyMedium, color = TextSecondary, maxLines = 1)
+                Text(title, style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold), color = TextPrimary, maxLines = 1)
+                Text(subtitle, style = MaterialTheme.typography.bodySmall, color = TextSecondary, maxLines = 1)
             }
         }
     }
