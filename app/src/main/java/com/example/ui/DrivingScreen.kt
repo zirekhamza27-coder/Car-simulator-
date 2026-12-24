@@ -22,10 +22,10 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.focusable
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.DirectionsRun
 import androidx.compose.material.icons.automirrored.filled.DirectionsWalk
@@ -40,6 +40,7 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.CloudQueue
 import androidx.compose.material.icons.filled.Flag
 import androidx.compose.material.icons.filled.Highlight
+import androidx.compose.material.icons.filled.Keyboard
 import androidx.compose.material.icons.filled.LightMode
 import androidx.compose.material.icons.filled.LocationOn
 import androidx.compose.material.icons.filled.Map
@@ -75,7 +76,18 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
+import androidx.compose.ui.input.pointer.PointerEventType
+import androidx.compose.ui.input.pointer.isPrimaryPressed
+import androidx.compose.ui.input.pointer.isSecondaryPressed
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
@@ -91,6 +103,7 @@ import com.example.data.GraphicsQuality
 import com.example.data.HudTelemetry
 import com.example.data.SteeringMode
 import com.example.data.TimeOfDay
+import com.example.data.TransmissionMode
 import com.example.data.WeatherMode
 import com.example.data.formatCash
 import com.example.game.ControlInput
@@ -116,6 +129,7 @@ import com.example.ui.theme.TextPrimary
 import com.example.ui.theme.TextSecondary
 import com.example.ui.theme.TurboCyan
 import kotlin.math.PI
+import kotlin.math.abs
 import kotlin.math.hypot
 
 @Composable
@@ -151,7 +165,24 @@ fun DrivingScreen(
     val footJoyY = remember { mutableFloatStateOf(0f) }
     val runDown = remember { mutableStateOf(false) }
 
+    // Hardware Keyboard & Mouse (USB/Bluetooth HID) state
+    val focusRequester = remember { FocusRequester() }
+    val kbUp = remember { mutableStateOf(false) }
+    val kbDown = remember { mutableStateOf(false) }
+    val kbLeft = remember { mutableStateOf(false) }
+    val kbRight = remember { mutableStateOf(false) }
+    val kbSpace = remember { mutableStateOf(false) }
+    val kbShift = remember { mutableStateOf(false) }
+    val kbRev = remember { mutableStateOf(false) }
+    val kbHorn = remember { mutableStateOf(false) }
+    val mouseRightBrake = remember { mutableStateOf(false) }
+    val mouseSteerValue = remember { mutableFloatStateOf(0f) }
+    var mouseSteerEnabled by remember { mutableStateOf(false) }
+    var showKeyboardHelp by remember { mutableStateOf(false) }
+    var hidActive by remember { mutableStateOf(false) }
+
     var gear by remember(level.id) { mutableStateOf(Gear.DRIVE) }
+    var manualGearNum by remember(level.id) { mutableIntStateOf(1) }
     var cameraMode by remember { mutableStateOf(CameraViewMode.CHASE_3D) }
     var headlightsOn by remember { mutableStateOf(true) }
     var fogLightsOn by remember { mutableStateOf(true) }
@@ -194,6 +225,81 @@ fun DrivingScreen(
         cameraToastTrigger++
     }
 
+    fun clearAllHidInputs() {
+        kbUp.value = false
+        kbDown.value = false
+        kbLeft.value = false
+        kbRight.value = false
+        kbSpace.value = false
+        kbShift.value = false
+        kbRev.value = false
+        kbHorn.value = false
+        highBeamDown.value = false
+        mouseRightBrake.value = false
+        mouseSteerValue.floatValue = 0f
+    }
+
+    fun cycleCamera(delta: Int = 1) {
+        val entries = CameraViewMode.entries
+        val next = (cameraMode.ordinal + delta + entries.size) % entries.size
+        cameraMode = entries[next]
+        showToast("KAMERA: ${cameraMode.label.uppercase()}")
+    }
+
+    fun toggleExitEnterCar() {
+        if (isOnFoot) {
+            val d = hypot(footState.x - carState.x, footState.y - carState.y)
+            val distMeters = (d / 12f).toInt().coerceAtLeast(1)
+            if (d < 130f) {
+                footState.onFoot = false
+                isOnFoot = false
+                footJoyX.floatValue = 0f
+                footJoyY.floatValue = 0f
+                runDown.value = false
+                smoothedCamYaw = carState.angle
+                audioEngine.triggerDoorSound()
+                view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                showToast("ARABAYA BİNDİN")
+            } else {
+                showToast("ARABAYA YAKLAŞ (${distMeters}m)")
+            }
+        } else {
+            if (carState.speedKmh <= 38) {
+                carState.vx = 0f
+                carState.vy = 0f
+                carState.angularVel = 0f
+                gasDown.value = false
+                brakeDown.value = false
+                handbrakeDown.value = false
+                nosDown.value = false
+                revBlastDown.value = false
+                btnLeftDown.value = false
+                btnRightDown.value = false
+                wheelSteer.floatValue = 0f
+                cruiseTargetPx = 0f
+                PhysicsEngine.spawnPlayerAtDoor(footState, carState, carSpec)
+                isOnFoot = true
+                smoothedCamYaw = carState.angle + 0.55f
+                audioEngine.triggerDoorSound()
+                view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                showToast("ARABADAN İNDİN")
+            } else {
+                showToast("İNMEK İÇİN YAVAŞLA!")
+            }
+        }
+    }
+
+    LaunchedEffect(isPaused, showFullMap, showCarPanel, showKeyboardHelp, levelCompleted, driftFinished) {
+        if (isPaused || showFullMap || levelCompleted || driftFinished) {
+            clearAllHidInputs()
+        } else {
+            try {
+                focusRequester.requestFocus()
+            } catch (_: Exception) {
+            }
+        }
+    }
+
     LaunchedEffect(cameraToastTrigger) {
         if (cameraToastTrigger > 0) {
             kotlinx.coroutines.delay(1450)
@@ -203,6 +309,8 @@ fun DrivingScreen(
 
     if (showFullMap) {
         BackHandler { showFullMap = false }
+    } else if (showKeyboardHelp) {
+        BackHandler { showKeyboardHelp = false }
     } else if (showCarPanel) {
         BackHandler { showCarPanel = false }
     } else if (photoMode) {
@@ -270,12 +378,15 @@ fun DrivingScreen(
                 prevBlinkOn = blinkNow
 
                 var events = com.example.game.PhysicsStepEvents()
+                val combinedHorn = hornActive || kbHorn.value
                 if (footState.onFoot) {
+                    val kbJoyX = (if (kbRight.value) 1f else 0f) - (if (kbLeft.value) 1f else 0f)
+                    val kbJoyY = (if (kbUp.value) 1f else 0f) - (if (kbDown.value) 1f else 0f)
                     PhysicsEngine.stepPlayerOnFoot(
                         foot = footState,
-                        joyX = footJoyX.floatValue,
-                        joyY = footJoyY.floatValue,
-                        runHeld = runDown.value,
+                        joyX = (footJoyX.floatValue + kbJoyX).coerceIn(-1f, 1f),
+                        joyY = (footJoyY.floatValue + kbJoyY).coerceIn(-1f, 1f),
+                        runHeld = runDown.value || kbShift.value,
                         camYaw = smoothedCamYaw,
                         car = carState,
                         spec = carSpec,
@@ -283,7 +394,7 @@ fun DrivingScreen(
                         dt = dt
                     )
                     PhysicsEngine.updateTraffic(level.trafficCars, carState, dt, sirenOrHighBeam = (strobeOn && sirenOn) || highBeamDown.value)
-                    PhysicsEngine.updateNpcs(level.npcs, carState, dt, honking = hornActive || (strobeOn && sirenOn))
+                    PhysicsEngine.updateNpcs(level.npcs, carState, dt, honking = combinedHorn || (strobeOn && sirenOn))
                     vfx.update(dt, uiState.weatherMode == WeatherMode.RAIN)
 
                     audioEngine.engineActive = false
@@ -292,36 +403,45 @@ fun DrivingScreen(
                     audioEngine.boostPsi = 0f
                     audioEngine.slipAmount = 0f
                     audioEngine.nosActive = false
-                    audioEngine.hornActive = hornActive
+                    audioEngine.hornActive = combinedHorn
                     audioEngine.sirenActive = strobeOn && sirenOn
                     carDistPx = hypot(footState.x - carState.x, footState.y - carState.y)
                 } else {
                     audioEngine.engineActive = true
+                    val brakePressed = brakeDown.value || kbDown.value || mouseRightBrake.value
+                    val handbrakePressed = handbrakeDown.value || kbSpace.value
                     // Cancel cruise control if player presses brake or handbrake
-                    if ((brakeDown.value || handbrakeDown.value) && cruiseTargetPx > 0f) {
+                    if ((brakePressed || handbrakePressed) && cruiseTargetPx > 0f) {
                         cruiseTargetPx = 0f
                     }
 
-                    val steer = if (uiState.steeringMode == SteeringMode.WHEEL) {
-                        wheelSteer.floatValue
-                    } else {
-                        (if (btnRightDown.value) 1f else 0f) - (if (btnLeftDown.value) 1f else 0f)
+                    val steer = when {
+                        kbLeft.value || kbRight.value ->
+                            (if (kbRight.value) 1f else 0f) - (if (kbLeft.value) 1f else 0f)
+                        mouseSteerEnabled && abs(mouseSteerValue.floatValue) > 0.01f ->
+                            mouseSteerValue.floatValue
+                        uiState.steeringMode == SteeringMode.WHEEL ->
+                            wheelSteer.floatValue
+                        else ->
+                            (if (btnRightDown.value) 1f else 0f) - (if (btnLeftDown.value) 1f else 0f)
                     }
 
                     val input = ControlInput(
-                        throttle = if (gasDown.value) 1f else 0f,
-                        brake = if (brakeDown.value) 1f else 0f,
+                        throttle = if (gasDown.value || kbUp.value) 1f else 0f,
+                        brake = if (brakePressed) 1f else 0f,
                         steer = steer,
-                        handbrake = handbrakeDown.value,
-                        nos = nosDown.value,
-                        revBlast = revBlastDown.value,
+                        handbrake = handbrakePressed,
+                        nos = nosDown.value || kbShift.value,
+                        revBlast = revBlastDown.value || kbRev.value,
                         gear = gear,
-                        cruiseTargetSpeedPx = cruiseTargetPx
+                        cruiseTargetSpeedPx = cruiseTargetPx,
+                        transmissionMode = uiState.transmissionMode,
+                        manualGearNum = manualGearNum
                     )
 
                     events = PhysicsEngine.stepCar(carState, input, carSpec, tuning, level, uiState.weatherMode, vfx, dt)
                     PhysicsEngine.updateTraffic(level.trafficCars, carState, dt, sirenOrHighBeam = (strobeOn && sirenOn) || highBeamDown.value)
-                    PhysicsEngine.updateNpcs(level.npcs, carState, dt, honking = hornActive || (strobeOn && sirenOn))
+                    PhysicsEngine.updateNpcs(level.npcs, carState, dt, honking = combinedHorn || (strobeOn && sirenOn))
                     vfx.update(dt, uiState.weatherMode == WeatherMode.RAIN)
 
                     // Smooth trailing 3D chase camera yaw
@@ -335,7 +455,7 @@ fun DrivingScreen(
                     audioEngine.boostPsi = carState.boostPsi
                     audioEngine.slipAmount = carState.slipAmount
                     audioEngine.nosActive = input.nos && carState.nosAmount > 0.02f && input.throttle > 0.1f
-                    audioEngine.hornActive = hornActive
+                    audioEngine.hornActive = combinedHorn
                     audioEngine.sirenActive = strobeOn && sirenOn
                     audioEngine.backfirePower = 0.45f + tuning.backfireLevel * 0.15f
                     carDistPx = 0f
@@ -514,16 +634,187 @@ fun DrivingScreen(
         missionWaypoints.getOrNull(missionIndex)?.second
     } else null
 
-    Box(modifier = Modifier.fillMaxSize().background(CarbonBlack)) {
-        // FULL-SCREEN 3D PERSPECTIVE WORLD CANVAS
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(CarbonBlack)
+            .focusRequester(focusRequester)
+            .focusable()
+            .onFocusChanged { if (!it.isFocused) clearAllHidInputs() }
+            .onPreviewKeyEvent { keyEvent ->
+                val isDown = keyEvent.type == KeyEventType.KeyDown
+                val isUp = keyEvent.type == KeyEventType.KeyUp
+                if (!isDown && !isUp) return@onPreviewKeyEvent false
+                val isRepeat = keyEvent.nativeKeyEvent.repeatCount > 0
+                hidActive = true
+
+                when (keyEvent.key) {
+                    Key.W, Key.DirectionUp -> { kbUp.value = isDown; true }
+                    Key.S, Key.DirectionDown -> { kbDown.value = isDown; true }
+                    Key.A, Key.DirectionLeft -> { kbLeft.value = isDown; true }
+                    Key.D, Key.DirectionRight -> { kbRight.value = isDown; true }
+                    Key.Spacebar -> { kbSpace.value = isDown; true }
+                    Key.ShiftLeft, Key.ShiftRight -> { kbShift.value = isDown; true }
+                    Key.R -> { kbRev.value = isDown; true }
+                    Key.H -> {
+                        if (isDown && !kbHorn.value) audioEngine.triggerHornBurst(0.28f)
+                        kbHorn.value = isDown
+                        true
+                    }
+                    Key.J -> { highBeamDown.value = isDown; true }
+                    Key.F -> {
+                        if (isDown && !isRepeat) toggleExitEnterCar()
+                        true
+                    }
+                    Key.C -> {
+                        if (isDown && !isRepeat) cycleCamera(1)
+                        true
+                    }
+                    Key.M -> {
+                        if (isDown && !isRepeat) showFullMap = !showFullMap
+                        true
+                    }
+                    Key.L -> {
+                        if (isDown && !isRepeat) {
+                            headlightsOn = !headlightsOn
+                            showToast(if (headlightsOn) "FARLAR AÇIK" else "FARLAR KAPALI")
+                        }
+                        true
+                    }
+                    Key.X -> {
+                        if (isDown && !isRepeat) {
+                            hazardLights = !hazardLights
+                            if (hazardLights) { leftBlinker = false; rightBlinker = false }
+                            showToast(if (hazardLights) "DÖRTLÜ AÇIK" else "DÖRTLÜ KAPALI")
+                        }
+                        true
+                    }
+                    Key.Q -> {
+                        if (isDown && !isRepeat) {
+                            leftBlinker = !leftBlinker
+                            if (leftBlinker) { rightBlinker = false; hazardLights = false }
+                        }
+                        true
+                    }
+                    Key.E -> {
+                        if (isDown && !isRepeat) {
+                            rightBlinker = !rightBlinker
+                            if (rightBlinker) { leftBlinker = false; hazardLights = false }
+                        }
+                        true
+                    }
+                    Key.K -> {
+                        if (isDown && !isRepeat) {
+                            strobeOn = !strobeOn
+                            showToast(if (strobeOn) "ÇAKAR AÇIK" else "ÇAKAR KAPALI")
+                        }
+                        true
+                    }
+                    Key.B -> {
+                        if (isDown && !isRepeat) showCarPanel = !showCarPanel
+                        true
+                    }
+                    Key.G -> {
+                        if (isDown && !isRepeat) {
+                            val gears = Gear.entries
+                            gear = gears[(gear.ordinal + 1) % gears.size]
+                            showToast("VİTES: ${gear.label}")
+                        }
+                        true
+                    }
+                    Key.One -> { if (isDown && !isRepeat) { gear = Gear.PARK; showToast("VİTES: P") }; true }
+                    Key.Two -> { if (isDown && !isRepeat) { gear = Gear.REVERSE; showToast("VİTES: R") }; true }
+                    Key.Three -> { if (isDown && !isRepeat) { gear = Gear.NEUTRAL; showToast("VİTES: N") }; true }
+                    Key.Four -> { if (isDown && !isRepeat) { gear = Gear.DRIVE; showToast("VİTES: D") }; true }
+                    Key.PageUp -> {
+                        if (isDown && !isRepeat && uiState.transmissionMode == TransmissionMode.MANUAL) {
+                            if (manualGearNum < 6) {
+                                manualGearNum++
+                                showToast("MANUEL VİTES: $manualGearNum")
+                            }
+                        }
+                        true
+                    }
+                    Key.PageDown -> {
+                        if (isDown && !isRepeat && uiState.transmissionMode == TransmissionMode.MANUAL) {
+                            if (manualGearNum > 1) {
+                                manualGearNum--
+                                showToast("MANUEL VİTES: $manualGearNum")
+                            }
+                        }
+                        true
+                    }
+                    Key.P -> {
+                        if (isDown && !isRepeat) isPaused = !isPaused
+                        true
+                    }
+                    Key.Escape -> {
+                        if (isDown && !isRepeat) {
+                            when {
+                                showKeyboardHelp -> showKeyboardHelp = false
+                                showFullMap -> showFullMap = false
+                                showCarPanel -> showCarPanel = false
+                                photoMode -> photoMode = false
+                                else -> isPaused = !isPaused
+                            }
+                        }
+                        true
+                    }
+                    else -> false
+                }
+            }
+    ) {
+        // FULL-SCREEN 3D PERSPECTIVE WORLD CANVAS (supports Touch, Mouse Drag Orbit, Right-Click Brake, Scroll Camera, Mouse Steer)
         Canvas(
             modifier = Modifier
                 .fillMaxSize()
                 .testTag("game_canvas")
-                .pointerInput(isOnFoot) {
-                    if (isOnFoot) {
-                        detectHorizontalDragGestures { _, dragAmount ->
-                            smoothedCamYaw += dragAmount * 0.0065f
+                .pointerInput(isOnFoot, mouseSteerEnabled) {
+                    var lastX: Float? = null
+                    awaitPointerEventScope {
+                        while (true) {
+                            val event = awaitPointerEvent()
+                            val change = event.changes.firstOrNull() ?: continue
+                            when (event.type) {
+                                PointerEventType.Press -> {
+                                    lastX = change.position.x
+                                    if (event.buttons.isSecondaryPressed) {
+                                        hidActive = true
+                                        mouseRightBrake.value = !isOnFoot
+                                    }
+                                }
+                                PointerEventType.Release -> {
+                                    if (!event.buttons.isPrimaryPressed) lastX = null
+                                    if (!event.buttons.isSecondaryPressed) mouseRightBrake.value = false
+                                }
+                                PointerEventType.Move -> {
+                                    val curX = change.position.x
+                                    if (event.buttons.isPrimaryPressed || isOnFoot && event.buttons.isSecondaryPressed) {
+                                        val prev = lastX
+                                        if (prev != null) {
+                                            smoothedCamYaw += (curX - prev) * 0.0065f
+                                        }
+                                        lastX = curX
+                                    } else {
+                                        lastX = null
+                                    }
+                                    if (mouseSteerEnabled && !isOnFoot && size.width > 0) {
+                                        hidActive = true
+                                        val norm = ((curX / size.width.toFloat()) * 2f - 1f).coerceIn(-1f, 1f)
+                                        mouseSteerValue.floatValue = if (abs(norm) < 0.06f) 0f else norm
+                                    } else {
+                                        mouseSteerValue.floatValue = 0f
+                                    }
+                                }
+                                PointerEventType.Scroll -> {
+                                    val scrollY = change.scrollDelta.y
+                                    if (scrollY != 0f) {
+                                        hidActive = true
+                                        cycleCamera(if (scrollY > 0f) 1 else -1)
+                                    }
+                                }
+                                else -> Unit
+                            }
                         }
                     }
                 }
@@ -546,7 +837,7 @@ fun DrivingScreen(
                 parkingHoldProgress = telemetry.parkingHoldProgress,
                 pulseTime = pulseTime,
                 smoothedCamYaw = smoothedCamYaw,
-                hornActive = hornActive,
+                hornActive = hornActive || kbHorn.value,
                 graphicsQuality = uiState.graphicsQuality,
                 fogLightsOn = fogLightsOn,
                 highBeamOn = highBeamDown.value,
@@ -700,6 +991,15 @@ fun DrivingScreen(
                             Text("ARAÇ", style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold), color = TextPrimary)
                         }
                     }
+
+                    QuickHudIconChip(
+                        Icons.Default.Keyboard,
+                        "Klavye ve Fare",
+                        showKeyboardHelp || hidActive,
+                        TurboCyan,
+                        { showKeyboardHelp = !showKeyboardHelp },
+                        "btn_keyboard_help"
+                    )
 
                     QuickHudIconChip(
                         if (uiState.profile.soundEnabled) Icons.AutoMirrored.Filled.VolumeUp else Icons.AutoMirrored.Filled.VolumeOff,
@@ -1033,21 +1333,7 @@ fun DrivingScreen(
                             modifier = Modifier
                                 .height(58.dp)
                                 .clip(RoundedCornerShape(16.dp))
-                                .clickable {
-                                    if (canBoard) {
-                                        footState.onFoot = false
-                                        isOnFoot = false
-                                        footJoyX.floatValue = 0f
-                                        footJoyY.floatValue = 0f
-                                        runDown.value = false
-                                        smoothedCamYaw = carState.angle
-                                        audioEngine.triggerDoorSound()
-                                        view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
-                                        showToast("ARABAYA BİNDİN")
-                                    } else {
-                                        showToast("ARABAYA YAKLAŞ (${distMeters}m)")
-                                    }
-                                }
+                                .clickable { toggleExitEnterCar() }
                                 .testTag("btn_enter_car"),
                             color = if (canBoard) Color(0xDD0B2D1E) else Color(0xCC241C0A),
                             shape = RoundedCornerShape(16.dp),
@@ -1142,30 +1428,7 @@ fun DrivingScreen(
                                 modifier = Modifier
                                     .size(50.dp)
                                     .clip(RoundedCornerShape(14.dp))
-                                    .clickable {
-                                        if (carState.speedKmh <= 38) {
-                                            carState.vx = 0f
-                                            carState.vy = 0f
-                                            carState.angularVel = 0f
-                                            gasDown.value = false
-                                            brakeDown.value = false
-                                            handbrakeDown.value = false
-                                            nosDown.value = false
-                                            revBlastDown.value = false
-                                            btnLeftDown.value = false
-                                            btnRightDown.value = false
-                                            wheelSteer.floatValue = 0f
-                                            cruiseTargetPx = 0f
-                                            PhysicsEngine.spawnPlayerAtDoor(footState, carState, carSpec)
-                                            isOnFoot = true
-                                            smoothedCamYaw = carState.angle + 0.55f
-                                            audioEngine.triggerDoorSound()
-                                            view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
-                                            showToast("ARABADAN İNDİN")
-                                        } else {
-                                            showToast("İNMEK İÇİN YAVAŞLA!")
-                                        }
-                                    }
+                                    .clickable { toggleExitEnterCar() }
                                     .testTag("btn_exit_car"),
                                 color = Color(0xDD10261D),
                                 shape = RoundedCornerShape(14.dp),
@@ -1224,6 +1487,64 @@ fun DrivingScreen(
                             horizontalAlignment = Alignment.CenterHorizontally,
                             verticalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
+                            if (uiState.transmissionMode == TransmissionMode.MANUAL) {
+                                Row(
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Surface(
+                                        color = Color(0xCC1A2330),
+                                        shape = RoundedCornerShape(10.dp),
+                                        border = BorderStroke(1.dp, TurboCyan),
+                                        modifier = Modifier
+                                            .size(42.dp)
+                                            .clickable {
+                                                if (manualGearNum > 1) {
+                                                    manualGearNum--
+                                                    showToast("VİTES: $manualGearNum")
+                                                }
+                                            }
+                                            .testTag("btn_gear_down")
+                                    ) {
+                                        Box(contentAlignment = Alignment.Center) {
+                                            Text("-", style = MaterialTheme.typography.titleMedium, color = TurboCyan, fontWeight = FontWeight.Bold)
+                                        }
+                                    }
+                                    Surface(
+                                        color = Color(0xCC1A2330),
+                                        shape = RoundedCornerShape(10.dp),
+                                        border = BorderStroke(1.dp, TurboCyan),
+                                        modifier = Modifier
+                                            .height(42.dp)
+                                            .padding(horizontal = 6.dp)
+                                    ) {
+                                        Box(
+                                            modifier = Modifier.fillMaxSize().padding(horizontal = 10.dp),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Text("M$manualGearNum", style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold), color = CashGold)
+                                        }
+                                    }
+                                    Surface(
+                                        color = Color(0xCC1A2330),
+                                        shape = RoundedCornerShape(10.dp),
+                                        border = BorderStroke(1.dp, TurboCyan),
+                                        modifier = Modifier
+                                            .size(42.dp)
+                                            .clickable {
+                                                if (manualGearNum < 6) {
+                                                    manualGearNum++
+                                                    showToast("VİTES: $manualGearNum")
+                                                }
+                                            }
+                                            .testTag("btn_gear_up")
+                                    ) {
+                                        Box(contentAlignment = Alignment.Center) {
+                                            Text("+", style = MaterialTheme.typography.titleMedium, color = TurboCyan, fontWeight = FontWeight.Bold)
+                                        }
+                                    }
+                                }
+                            }
                             GearSelectorBar(currentGear = gear, onSelectGear = { gear = it })
                             CompactTachometerHud(telemetry = telemetry)
                         }
@@ -1352,6 +1673,17 @@ fun DrivingScreen(
                                 }
                             }
                         }
+                        // Row 4.5: Vites Tipi
+                        CarPanelToggleButton(
+                            label = if (uiState.transmissionMode == TransmissionMode.AUTOMATIC) "OTOMATİK VİTES" else "MANUEL VİTES",
+                            icon = Icons.Default.Tune,
+                            active = uiState.transmissionMode == TransmissionMode.MANUAL,
+                            accent = CashGold,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            viewModel.toggleTransmissionMode()
+                            showToast(if (uiState.transmissionMode == TransmissionMode.AUTOMATIC) "MANUEL VİTES AKTİF" else "OTOMATİK VİTES AKTİF")
+                        }
                         // Row 5: Tamir & Foto Modu
                         Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
                             CarPanelToggleButton("TAMİR / YOL", Icons.Default.Build, false, ParkEmerald, Modifier.weight(1f)) {
@@ -1373,6 +1705,19 @@ fun DrivingScreen(
                     }
                 }
             }
+        }
+
+        if (showKeyboardHelp && !photoMode) {
+            KeyboardMouseHelpOverlay(
+                hidActive = hidActive,
+                mouseSteerEnabled = mouseSteerEnabled,
+                onToggleMouseSteer = { enabled ->
+                    mouseSteerEnabled = enabled
+                    if (!enabled) mouseSteerValue.floatValue = 0f
+                    showToast(if (enabled) "FARE DİREKSİYON AÇIK" else "FARE DİREKSİYON KAPALI")
+                },
+                onClose = { showKeyboardHelp = false }
+            )
         }
 
         if (showFullMap) {

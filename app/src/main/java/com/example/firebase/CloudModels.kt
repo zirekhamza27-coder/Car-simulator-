@@ -10,6 +10,7 @@ import com.example.data.PaintFinish
 import com.example.data.PlayerProfileEntity
 import com.example.data.SteeringMode
 import com.example.data.TimeOfDay
+import com.example.data.TransmissionMode
 import com.example.data.WeatherMode
 import com.example.data.toEntity
 import com.google.firebase.Timestamp
@@ -35,6 +36,7 @@ data class PlayerCloudProfile(
     val dailyStreak: Long = 0L,
     val activeMapName: String = FreeRoamMapId.YAVUZELI.name,
     val graphicsQualityName: String = GraphicsQuality.ULTRA.name,
+    val transmissionModeName: String = TransmissionMode.AUTOMATIC.name,
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
 ) {
@@ -52,7 +54,8 @@ data class PlayerCloudProfile(
         lastDailyClaimDay = lastDailyClaimDay.coerceAtLeast(0L),
         dailyStreak = dailyStreak.coerceIn(0L, 7L).toInt(),
         activeMapName = enumValues<FreeRoamMapId>().firstOrNull { it.name == activeMapName }?.name ?: FreeRoamMapId.YAVUZELI.name,
-        graphicsQualityName = enumValues<GraphicsQuality>().firstOrNull { it.name == graphicsQualityName }?.name ?: GraphicsQuality.ULTRA.name
+        graphicsQualityName = enumValues<GraphicsQuality>().firstOrNull { it.name == graphicsQualityName }?.name ?: GraphicsQuality.ULTRA.name,
+        transmissionModeName = enumValues<TransmissionMode>().firstOrNull { it.name == transmissionModeName }?.name ?: TransmissionMode.AUTOMATIC.name
     )
 
     fun toCreateMap(): Map<String, Any> = mapOf(
@@ -71,6 +74,7 @@ data class PlayerCloudProfile(
         "dailyStreak" to dailyStreak.coerceIn(0L, 7L),
         "activeMapName" to (enumValues<FreeRoamMapId>().firstOrNull { it.name == activeMapName }?.name ?: FreeRoamMapId.YAVUZELI.name),
         "graphicsQualityName" to (enumValues<GraphicsQuality>().firstOrNull { it.name == graphicsQualityName }?.name ?: GraphicsQuality.ULTRA.name),
+        "transmissionModeName" to (enumValues<TransmissionMode>().firstOrNull { it.name == transmissionModeName }?.name ?: TransmissionMode.AUTOMATIC.name),
         "createdAt" to FieldValue.serverTimestamp(),
         "updatedAt" to FieldValue.serverTimestamp()
     )
@@ -90,6 +94,7 @@ data class PlayerCloudProfile(
         "dailyStreak" to dailyStreak.coerceIn(0L, 7L),
         "activeMapName" to (enumValues<FreeRoamMapId>().firstOrNull { it.name == activeMapName }?.name ?: FreeRoamMapId.YAVUZELI.name),
         "graphicsQualityName" to (enumValues<GraphicsQuality>().firstOrNull { it.name == graphicsQualityName }?.name ?: GraphicsQuality.ULTRA.name),
+        "transmissionModeName" to (enumValues<TransmissionMode>().firstOrNull { it.name == transmissionModeName }?.name ?: TransmissionMode.AUTOMATIC.name),
         "updatedAt" to FieldValue.serverTimestamp()
     )
 
@@ -110,7 +115,8 @@ data class PlayerCloudProfile(
                 lastDailyClaimDay = entity.lastDailyClaimDay.coerceAtLeast(0L),
                 dailyStreak = entity.dailyStreak.toLong().coerceIn(0L, 7L),
                 activeMapName = entity.activeMapName,
-                graphicsQualityName = entity.graphicsQualityName
+                graphicsQualityName = entity.graphicsQualityName,
+                transmissionModeName = entity.transmissionModeName
             )
     }
 }

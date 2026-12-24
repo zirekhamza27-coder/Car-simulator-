@@ -56,6 +56,11 @@ enum class GraphicsQuality(val label: String) {
     NORMAL("NORMAL")
 }
 
+enum class TransmissionMode(val label: String) {
+    AUTOMATIC("Otomatik"),
+    MANUAL("Manuel")
+}
+
 object DailyRewardSchedule {
     val rewards = listOf(2500, 4000, 6000, 8500, 12000, 16500, 25000)
 

@@ -24,6 +24,7 @@ import com.example.data.ScreenRoute
 import com.example.data.SpoilerType
 import com.example.data.SteeringMode
 import com.example.data.TimeOfDay
+import com.example.data.TransmissionMode
 import com.example.data.WeatherMode
 import com.example.data.toEntity
 import com.example.firebase.CloudSyncRepository
@@ -91,6 +92,9 @@ data class MainUiState(
 
     val graphicsQuality: GraphicsQuality
         get() = GraphicsQuality.entries.find { it.name == profile.graphicsQualityName } ?: GraphicsQuality.ULTRA
+
+    val transmissionMode: TransmissionMode
+        get() = TransmissionMode.entries.find { it.name == profile.transmissionModeName } ?: TransmissionMode.AUTOMATIC
 }
 
 class GameViewModel @JvmOverloads constructor(
@@ -600,6 +604,15 @@ class GameViewModel @JvmOverloads constructor(
         val next = if (uiState.value.steeringMode == SteeringMode.WHEEL) SteeringMode.BUTTONS else SteeringMode.WHEEL
         viewModelScope.launch {
             repo.updateProfile { it.copy(steeringModeName = next.name) }
+            pushProfileToCloud()
+        }
+    }
+
+    fun toggleTransmissionMode() {
+        val next = if (uiState.value.transmissionMode == TransmissionMode.AUTOMATIC) TransmissionMode.MANUAL else TransmissionMode.AUTOMATIC
+        viewModelScope.launch {
+            repo.updateProfile { it.copy(transmissionModeName = next.name) }
+            pushProfileToCloud()
         }
     }
 

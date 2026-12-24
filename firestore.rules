@@ -42,6 +42,7 @@ service cloud.firestore {
         data.dailyStreak is int && data.dailyStreak >= 0 && data.dailyStreak <= 7 &&
         data.activeMapName in ['YAVUZELI', 'GAZIANTEP'] &&
         data.graphicsQualityName in ['ULTRA', 'NORMAL'] &&
+        data.transmissionModeName in ['AUTOMATIC', 'MANUAL'] &&
         data.createdAt is timestamp && data.createdAt <= request.time &&
         data.updatedAt is timestamp && data.updatedAt <= request.time;
     }
@@ -90,14 +91,14 @@ service cloud.firestore {
           'userId', 'displayName', 'cash', 'selectedCarId',
           'steeringModeName', 'timeOfDayName', 'weatherModeName', 'soundEnabled',
           'totalDriftScore', 'bestDriftSession', 'totalBackfires',
-          'lastDailyClaimDay', 'dailyStreak', 'activeMapName', 'graphicsQualityName',
+          'lastDailyClaimDay', 'dailyStreak', 'activeMapName', 'graphicsQualityName', 'transmissionModeName',
           'createdAt', 'updatedAt'
         ]) &&
         incoming().keys().hasOnly([
           'userId', 'displayName', 'cash', 'selectedCarId',
           'steeringModeName', 'timeOfDayName', 'weatherModeName', 'soundEnabled',
           'totalDriftScore', 'bestDriftSession', 'totalBackfires',
-          'lastDailyClaimDay', 'dailyStreak', 'activeMapName', 'graphicsQualityName',
+          'lastDailyClaimDay', 'dailyStreak', 'activeMapName', 'graphicsQualityName', 'transmissionModeName',
           'createdAt', 'updatedAt'
         ]) &&
         isValidPlayerProfile(incoming(), userId);
@@ -111,7 +112,7 @@ service cloud.firestore {
           'displayName', 'cash', 'selectedCarId',
           'steeringModeName', 'timeOfDayName', 'weatherModeName', 'soundEnabled',
           'totalDriftScore', 'bestDriftSession', 'totalBackfires',
-          'lastDailyClaimDay', 'dailyStreak', 'activeMapName', 'graphicsQualityName',
+          'lastDailyClaimDay', 'dailyStreak', 'activeMapName', 'graphicsQualityName', 'transmissionModeName',
           'updatedAt'
         ]);
 

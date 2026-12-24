@@ -18,7 +18,8 @@ data class PlayerProfileEntity(
     val lastDailyClaimDay: Long = 0L,
     val dailyStreak: Int = 0,
     val activeMapName: String = FreeRoamMapId.YAVUZELI.name,
-    val graphicsQualityName: String = GraphicsQuality.ULTRA.name
+    val graphicsQualityName: String = GraphicsQuality.ULTRA.name,
+    val transmissionModeName: String = TransmissionMode.AUTOMATIC.name
 )
 
 @Entity(tableName = "car_configs")

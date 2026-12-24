@@ -3,6 +3,7 @@ package com.example.game
 import com.example.data.CarSpec
 import com.example.data.CarTuning
 import com.example.data.Gear
+import com.example.data.TransmissionMode
 import com.example.data.WeatherMode
 import kotlin.math.PI
 import kotlin.math.abs
@@ -20,7 +21,9 @@ data class ControlInput(
     val nos: Boolean = false,
     val revBlast: Boolean = false,
     val gear: Gear = Gear.DRIVE,
-    val cruiseTargetSpeedPx: Float = 0f
+    val cruiseTargetSpeedPx: Float = 0f,
+    val transmissionMode: TransmissionMode = TransmissionMode.AUTOMATIC,
+    val manualGearNum: Int = 1
 )
 
 data class PlayerCarState(
@@ -261,14 +264,18 @@ object PhysicsEngine {
         // RPM & Automatic Forward Gearbox Simulation
         val speedNorm = (absFwd / maxSpeed).coerceIn(0f, 1.25f)
         val prevGearNum = car.forwardGearNum
-        car.forwardGearNum = when {
-            gear != Gear.DRIVE -> 1
-            speedNorm < 0.17f -> 1
-            speedNorm < 0.34f -> 2
-            speedNorm < 0.52f -> 3
-            speedNorm < 0.70f -> 4
-            speedNorm < 0.88f -> 5
-            else -> 6
+        if (input.transmissionMode == TransmissionMode.AUTOMATIC) {
+            car.forwardGearNum = when {
+                gear != Gear.DRIVE -> 1
+                speedNorm < 0.17f -> 1
+                speedNorm < 0.34f -> 2
+                speedNorm < 0.52f -> 3
+                speedNorm < 0.70f -> 4
+                speedNorm < 0.88f -> 5
+                else -> 6
+            }
+        } else {
+            car.forwardGearNum = if (gear == Gear.DRIVE) input.manualGearNum.coerceIn(1, 6) else 1
         }
 
         val maxRpm = 8500f
