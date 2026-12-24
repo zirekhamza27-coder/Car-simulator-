@@ -25,14 +25,20 @@ import com.example.data.SpoilerType
 import com.example.data.SteeringMode
 import com.example.data.TimeOfDay
 import com.example.data.WeatherMode
+import com.example.data.toEntity
+import com.example.firebase.CloudSyncRepository
 import com.example.game.GameAudioEngine
 import com.example.game.LevelDef
 import com.example.game.WorldBuilder
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
@@ -46,7 +52,10 @@ data class MainUiState(
     val garageMessage: String? = null,
     val isReady: Boolean = false,
     val dailyRewardStatus: DailyRewardStatus = DailyRewardStatus(),
-    val showDailyRewardDialog: Boolean = false
+    val showDailyRewardDialog: Boolean = false,
+    val userDisplayName: String = "Sürücü",
+    val cloudSynced: Boolean = false,
+    val cloudError: String? = null
 ) {
     val selectedCarSpec: CarSpec
         get() = CarCatalog.byId(profile.selectedCarId)
@@ -84,7 +93,12 @@ data class MainUiState(
         get() = GraphicsQuality.entries.find { it.name == profile.graphicsQualityName } ?: GraphicsQuality.ULTRA
 }
 
-class GameViewModel(application: Application) : AndroidViewModel(application) {
+class GameViewModel @JvmOverloads constructor(
+    application: Application,
+    private val cloudRepo: CloudSyncRepository? = null,
+    private val cloudUserId: String? = null,
+    private val cloudDisplayName: String = "Sürücü"
+) : AndroidViewModel(application) {
     private val repo = GameRepository(AppDatabase.getInstance(application).gameDao())
     val audioEngine = GameAudioEngine()
     val parkingLevels: List<LevelDef> = WorldBuilder.getParkingLevels()
@@ -95,7 +109,10 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
     private val _garageMessage = MutableStateFlow<String?>(null)
     private val _seeded = MutableStateFlow(false)
     private val _showDailyDialog = MutableStateFlow(false)
+    private val _cloudSynced = MutableStateFlow(false)
+    private val _cloudError = MutableStateFlow<String?>(null)
     private var autoShownDailyThisSession = false
+    private var cloudObserveJob: Job? = null
 
     val lastParkingResult = MutableStateFlow<ParkingLevelResult?>(null).asStateFlow()
 
@@ -104,10 +121,15 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
         repo.carTunings,
         repo.levelRecords,
         _route,
-        combine(_activeLevel, _garageCarId, _garageMessage, _seeded, _showDailyDialog) { lvl, gid, msg, s, dlg ->
-            Quint(lvl, gid, msg, s, dlg)
-        }
-    ) { profile, tunings, records, route, q ->
+        combine(
+            combine(_activeLevel, _garageCarId, _garageMessage, _seeded, _showDailyDialog) { lvl, gid, msg, s, dlg ->
+                Quint(lvl, gid, msg, s, dlg)
+            },
+            combine(_cloudSynced, _cloudError) { synced, err -> synced to err }
+        ) { q, cloud -> q to cloud }
+    ) { profile, tunings, records, route, pair ->
+        val q = pair.first
+        val cloud = pair.second
         val p = profile ?: PlayerProfileEntity()
         audioEngine.enabled = p.soundEnabled
         val status = computeDailyRewardStatus(p)
@@ -121,18 +143,25 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
             garageMessage = q.c,
             isReady = q.d,
             dailyRewardStatus = status,
-            showDailyRewardDialog = q.e
+            showDailyRewardDialog = q.e,
+            userDisplayName = cloudDisplayName,
+            cloudSynced = cloud.first,
+            cloudError = cloud.second
         )
     }.stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5000),
-        initialValue = MainUiState()
+        initialValue = MainUiState(userDisplayName = cloudDisplayName)
     )
 
     init {
         viewModelScope.launch {
             repo.ensureSeeded()
             _seeded.value = true
+            if (cloudRepo != null && !cloudUserId.isNullOrBlank()) {
+                syncInitialCloudData(cloudRepo, cloudUserId)
+                startObservingCloudProfile(cloudRepo, cloudUserId)
+            }
             val p = repo.currentProfileOrDefault()
             val status = computeDailyRewardStatus(p)
             if (status.canClaim && !autoShownDailyThisSession) {
@@ -141,6 +170,104 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
         audioEngine.start()
+    }
+
+    private suspend fun syncInitialCloudData(cloud: CloudSyncRepository, uid: String) {
+        val result = cloud.pullCloudSnapshot()
+        result.onSuccess { snapshot ->
+            if (snapshot.profile != null) {
+                repo.saveRawProfile(snapshot.profile)
+            } else {
+                val localProfile = repo.currentProfileOrDefault()
+                cloud.upsertProfile(cloudDisplayName, localProfile)
+            }
+            if (snapshot.cars.isNotEmpty()) {
+                snapshot.cars.forEach { repo.saveRawCarConfig(it) }
+            } else {
+                val localCars = repo.carTunings.first()
+                localCars.values.filter { it.owned }.forEach {
+                    cloud.upsertCarConfig(it.toEntity())
+                }
+            }
+            if (snapshot.records.isNotEmpty()) {
+                snapshot.records.forEach { repo.saveRawLevelRecord(it) }
+            } else {
+                val localRecords = repo.levelRecords.first()
+                localRecords.values.forEach {
+                    cloud.upsertLevelRecord(it)
+                }
+            }
+            _cloudSynced.value = true
+            _cloudError.value = null
+        }.onFailure { err ->
+            _cloudSynced.value = false
+            _cloudError.value = err.message ?: "Bulut eşitleme başarısız"
+        }
+    }
+
+    private fun startObservingCloudProfile(cloud: CloudSyncRepository, uid: String) {
+        cloudObserveJob?.cancel()
+        cloudObserveJob = viewModelScope.launch {
+            cloud.observeProfile(uid)
+                .catch { error ->
+                    val firestoreError = generateSequence(error) { it.cause }
+                        .filterIsInstance<com.google.firebase.firestore.FirebaseFirestoreException>()
+                        .firstOrNull()
+                    if (firestoreError == null && error is CancellationException) throw error
+                    val rootError = firestoreError ?: error
+                    _cloudSynced.value = false
+                    _cloudError.value = rootError.message ?: "Bulut eşitleme hatası"
+                }
+                .collect { remote ->
+                    if (remote != null) {
+                        _cloudSynced.value = true
+                        _cloudError.value = null
+                    }
+                }
+        }
+    }
+
+    private fun pushProfileToCloud() {
+        val cloud = cloudRepo ?: return
+        if (cloudUserId.isNullOrBlank()) return
+        viewModelScope.launch {
+            val latest = repo.currentProfileOrDefault()
+            cloud.upsertProfile(cloudDisplayName, latest)
+                .onSuccess { _cloudSynced.value = true; _cloudError.value = null }
+                .onFailure { _cloudError.value = it.message }
+        }
+    }
+
+    private fun pushCarToCloud(tuning: CarTuning) {
+        val cloud = cloudRepo ?: return
+        if (cloudUserId.isNullOrBlank()) return
+        viewModelScope.launch {
+            cloud.upsertCarConfig(tuning.toEntity())
+                .onSuccess { _cloudSynced.value = true; _cloudError.value = null }
+                .onFailure { _cloudError.value = it.message }
+        }
+    }
+
+    private fun pushRecordToCloud(levelId: Int, stars: Int, timeSec: Float) {
+        val cloud = cloudRepo ?: return
+        if (cloudUserId.isNullOrBlank()) return
+        viewModelScope.launch {
+            val existing = repo.levelRecords.first()[levelId]
+            if (existing != null) {
+                cloud.upsertLevelRecord(existing)
+                    .onSuccess { _cloudSynced.value = true; _cloudError.value = null }
+                    .onFailure { _cloudError.value = it.message }
+            }
+        }
+    }
+
+    fun prepareSignOut() {
+        cloudObserveJob?.cancel()
+        cloudObserveJob = null
+        audioEngine.engineActive = false
+        audioEngine.hornActive = false
+        audioEngine.sirenActive = false
+        audioEngine.slipAmount = 0f
     }
 
     private fun computeDailyRewardStatus(profile: PlayerProfileEntity): DailyRewardStatus {
@@ -209,6 +336,7 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
                 )
             }
             audioEngine.triggerWinChime()
+            pushProfileToCloud()
         }
     }
 
@@ -261,6 +389,7 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
     fun switchFreeRoamMap(mapId: FreeRoamMapId) {
         viewModelScope.launch {
             repo.updateProfile { it.copy(activeMapName = mapId.name) }
+            pushProfileToCloud()
         }
         if (_route.value == ScreenRoute.DRIVING && _activeLevel.value.mode == GameMode.FREE_ROAM) {
             _activeLevel.value = when (mapId) {
@@ -278,6 +407,7 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
         }
         viewModelScope.launch {
             repo.updateProfile { it.copy(graphicsQualityName = next.name) }
+            pushProfileToCloud()
         }
     }
 
@@ -311,11 +441,15 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             if (tuning.owned) {
                 repo.updateProfile { it.copy(selectedCarId = spec.id) }
+                pushProfileToCloud()
                 _garageMessage.value = "${spec.name} seçildi!"
             } else if (state.profile.cash >= spec.price) {
                 repo.addCash(-spec.price)
-                repo.saveTuning(tuning.copy(owned = true))
+                val updated = tuning.copy(owned = true)
+                repo.saveTuning(updated)
                 repo.updateProfile { it.copy(selectedCarId = spec.id) }
+                pushCarToCloud(updated)
+                pushProfileToCloud()
                 audioEngine.triggerWinChime()
                 _garageMessage.value = "${spec.name} satın alındı!"
             } else {
@@ -337,7 +471,10 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
                 return@launch
             }
             if (price > 0) repo.addCash(-price)
-            repo.saveTuning(update(tuning))
+            val updated = update(tuning)
+            repo.saveTuning(updated)
+            pushCarToCloud(updated)
+            if (price > 0) pushProfileToCloud()
             _garageMessage.value = message
         }
     }
@@ -375,8 +512,10 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
         val clamped = level.coerceIn(1, 5)
         val cur = uiState.value.garageCarTuning
         if (!cur.owned) return
+        val updated = cur.copy(backfireLevel = clamped)
         viewModelScope.launch {
-            repo.saveTuning(cur.copy(backfireLevel = clamped))
+            repo.saveTuning(updated)
+            pushCarToCloud(updated)
         }
     }
 
@@ -405,8 +544,10 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
     fun setStanceDrop(drop: Float) {
         val cur = uiState.value.garageCarTuning
         if (!cur.owned) return
+        val updated = cur.copy(stanceDrop = drop.coerceIn(0f, 1f))
         viewModelScope.launch {
-            repo.saveTuning(cur.copy(stanceDrop = drop.coerceIn(0f, 1f)))
+            repo.saveTuning(updated)
+            pushCarToCloud(updated)
         }
     }
 
@@ -474,6 +615,7 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
         if (amount <= 0) return
         viewModelScope.launch {
             repo.addCash(amount)
+            pushProfileToCloud()
         }
     }
 
@@ -481,6 +623,8 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             repo.saveLevelResult(levelId, stars, timeSec)
             repo.addCash(rewardCash)
+            pushRecordToCloud(levelId, stars, timeSec)
+            pushProfileToCloud()
         }
     }
 
@@ -493,6 +637,7 @@ class GameViewModel(application: Application) : AndroidViewModel(application) {
                     bestDriftSession = maxOf(it.bestDriftSession, score)
                 )
             }
+            pushProfileToCloud()
         }
     }
 

@@ -1,0 +1,135 @@
+{
+  "entities": {
+    "PlayerCloudProfile": {
+      "title": "Player Cloud Profile",
+      "description": "Cloud-synced player progression, economy, and settings stored per authenticated Google user.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Firebase Auth UID of the owner." },
+        "displayName": { "type": "string", "description": "Player display name." },
+        "cash": { "type": "integer", "description": "Current in-game cash balance." },
+        "selectedCarId": { "type": "string", "description": "Currently selected car catalog ID." },
+        "steeringModeName": { "type": "string", "enum": ["WHEEL", "BUTTONS"] },
+        "timeOfDayName": { "type": "string", "enum": ["DAY", "SUNSET", "NIGHT"] },
+        "weatherModeName": { "type": "string", "enum": ["CLEAR", "RAIN"] },
+        "soundEnabled": { "type": "boolean" },
+        "totalDriftScore": { "type": "integer" },
+        "bestDriftSession": { "type": "integer" },
+        "totalBackfires": { "type": "integer" },
+        "lastDailyClaimDay": { "type": "integer" },
+        "dailyStreak": { "type": "integer" },
+        "activeMapName": { "type": "string", "enum": ["YAVUZELI", "GAZIANTEP"] },
+        "graphicsQualityName": { "type": "string", "enum": ["ULTRA", "NORMAL"] },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Written via FieldValue.serverTimestamp()." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Written via FieldValue.serverTimestamp()." }
+      },
+      "required": [
+        "userId",
+        "displayName",
+        "cash",
+        "selectedCarId",
+        "steeringModeName",
+        "timeOfDayName",
+        "weatherModeName",
+        "soundEnabled",
+        "totalDriftScore",
+        "bestDriftSession",
+        "totalBackfires",
+        "lastDailyClaimDay",
+        "dailyStreak",
+        "activeMapName",
+        "graphicsQualityName",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "CarCloudConfig": {
+      "title": "Car Cloud Config",
+      "description": "Cloud-synced car ownership and modification tuning per user.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "carId": { "type": "string" },
+        "owned": { "type": "boolean" },
+        "paintHex": { "type": "integer" },
+        "paintFinishName": { "type": "string", "enum": ["METALLIC", "MATTE", "CHROME"] },
+        "carbonHood": { "type": "boolean" },
+        "exhaustTypeId": { "type": "integer" },
+        "flamePresetId": { "type": "integer" },
+        "backfireLevel": { "type": "integer" },
+        "neonHex": { "type": "integer" },
+        "spoilerTypeId": { "type": "integer" },
+        "rimStyleId": { "type": "integer" },
+        "caliperHex": { "type": "integer" },
+        "stanceDrop": { "type": "number" },
+        "engineLevel": { "type": "integer" },
+        "turboLevel": { "type": "integer" },
+        "brakeLevel": { "type": "integer" },
+        "handlingLevel": { "type": "integer" },
+        "nosLevel": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Written via FieldValue.serverTimestamp()." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Written via FieldValue.serverTimestamp()." }
+      },
+      "required": [
+        "userId",
+        "carId",
+        "owned",
+        "paintHex",
+        "paintFinishName",
+        "carbonHood",
+        "exhaustTypeId",
+        "flamePresetId",
+        "backfireLevel",
+        "neonHex",
+        "spoilerTypeId",
+        "rimStyleId",
+        "caliperHex",
+        "stanceDrop",
+        "engineLevel",
+        "turboLevel",
+        "brakeLevel",
+        "handlingLevel",
+        "nosLevel",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "LevelCloudRecord": {
+      "title": "Level Cloud Record",
+      "description": "Cloud-synced best stars and completion time for each parking level.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "levelId": { "type": "integer" },
+        "bestStars": { "type": "integer" },
+        "bestTimeSec": { "type": "number" },
+        "completed": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Written via FieldValue.serverTimestamp()." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Written via FieldValue.serverTimestamp()." }
+      },
+      "required": [
+        "userId",
+        "levelId",
+        "bestStars",
+        "bestTimeSec",
+        "completed",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/PlayerCloudProfile" },
+      "description": "Owner-isolated player profile and settings document."
+    },
+    "/users/{userId}/cars/{carId}": {
+      "schema": { "$ref": "#/entities/CarCloudConfig" },
+      "description": "Owner-isolated garage car ownership and tuning configurations."
+    },
+    "/users/{userId}/records/{levelId}": {
+      "schema": { "$ref": "#/entities/LevelCloudRecord" },
+      "description": "Owner-isolated parking level completion records."
+    }
+  }
+}

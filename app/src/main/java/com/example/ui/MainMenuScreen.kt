@@ -24,18 +24,20 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Logout
 import androidx.compose.material.icons.automirrored.filled.VolumeOff
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.CardGiftcard
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.CloudDone
+import androidx.compose.material.icons.filled.CloudQueue
 import androidx.compose.material.icons.filled.DirectionsCar
 import androidx.compose.material.icons.filled.LocalFireDepartment
 import androidx.compose.material.icons.filled.LocalParking
 import androidx.compose.material.icons.filled.Map
 import androidx.compose.material.icons.filled.Star
-import androidx.compose.material.icons.filled.WifiOff
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
@@ -97,7 +99,8 @@ fun MainMenuScreen(
     onDismissDailyReward: () -> Unit,
     onStartDrift: () -> Unit,
     onOpenGarage: () -> Unit,
-    onToggleSound: () -> Unit
+    onToggleSound: () -> Unit,
+    onSignOut: () -> Unit = {}
 ) {
     val carSpec = uiState.selectedCarSpec
     val tuning = uiState.selectedCarTuning
@@ -147,15 +150,28 @@ fun MainMenuScreen(
                     Surface(
                         color = Color(0xCC171E2A),
                         shape = RoundedCornerShape(50),
-                        border = BorderStroke(1.dp, ParkEmerald.copy(alpha = 0.5f))
+                        border = BorderStroke(
+                            1.dp,
+                            if (uiState.cloudSynced) ParkEmerald.copy(alpha = 0.55f) else TurboCyan.copy(alpha = 0.45f)
+                        )
                     ) {
                         Row(
                             modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(5.dp)
                         ) {
-                            Icon(Icons.Default.WifiOff, null, tint = ParkEmerald, modifier = Modifier.size(13.dp))
-                            Text(stringResource(R.string.offline_badge), style = MaterialTheme.typography.labelSmall, color = ParkEmerald)
+                            Icon(
+                                imageVector = if (uiState.cloudSynced) Icons.Default.CloudDone else Icons.Default.CloudQueue,
+                                contentDescription = null,
+                                tint = if (uiState.cloudSynced) ParkEmerald else TurboCyan,
+                                modifier = Modifier.size(13.dp)
+                            )
+                            Text(
+                                text = (if (uiState.cloudSynced) "BULUT • " else "EŞİTLENİYOR • ") +
+                                    uiState.userDisplayName.substringBefore(" ").take(12),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (uiState.cloudSynced) ParkEmerald else TurboCyan
+                            )
                         }
                     }
                 }
@@ -222,6 +238,22 @@ fun MainMenuScreen(
                                 imageVector = if (uiState.profile.soundEnabled) Icons.AutoMirrored.Filled.VolumeUp else Icons.AutoMirrored.Filled.VolumeOff,
                                 contentDescription = "Ses",
                                 tint = if (uiState.profile.soundEnabled) TurboCyan else TextSecondary
+                            )
+                        }
+                    }
+                    Surface(
+                        color = Color(0xCC171E2A),
+                        shape = CircleShape,
+                        border = BorderStroke(1.dp, AsphaltBorder)
+                    ) {
+                        IconButton(
+                            onClick = onSignOut,
+                            modifier = Modifier.testTag("btn_sign_out")
+                        ) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Filled.Logout,
+                                contentDescription = "Çıkış Yap",
+                                tint = TextSecondary
                             )
                         }
                     }

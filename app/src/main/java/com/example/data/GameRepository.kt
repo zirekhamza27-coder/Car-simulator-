@@ -111,4 +111,16 @@ class GameRepository(private val dao: GameDao) {
             )
         )
     }
+
+    suspend fun saveRawProfile(entity: PlayerProfileEntity) {
+        dao.saveProfile(entity)
+    }
+
+    suspend fun saveRawCarConfig(entity: CarConfigEntity) {
+        dao.saveCarConfig(entity)
+    }
+
+    suspend fun saveRawLevelRecord(entity: LevelRecordEntity) {
+        dao.saveLevelRecord(entity)
+    }
 }

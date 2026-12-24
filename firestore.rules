@@ -1,0 +1,189 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidPlayerProfile(data, userId) {
+      return data.userId is string && data.userId == userId &&
+        data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 80 &&
+        data.cash is int && data.cash >= 0 && data.cash <= 100000000 &&
+        data.selectedCarId is string && data.selectedCarId.size() >= 1 && data.selectedCarId.size() <= 60 &&
+        data.steeringModeName in ['WHEEL', 'BUTTONS'] &&
+        data.timeOfDayName in ['DAY', 'SUNSET', 'NIGHT'] &&
+        data.weatherModeName in ['CLEAR', 'RAIN'] &&
+        data.soundEnabled is bool &&
+        data.totalDriftScore is int && data.totalDriftScore >= 0 &&
+        data.bestDriftSession is int && data.bestDriftSession >= 0 &&
+        data.totalBackfires is int && data.totalBackfires >= 0 &&
+        data.lastDailyClaimDay is int && data.lastDailyClaimDay >= 0 &&
+        data.dailyStreak is int && data.dailyStreak >= 0 && data.dailyStreak <= 7 &&
+        data.activeMapName in ['YAVUZELI', 'GAZIANTEP'] &&
+        data.graphicsQualityName in ['ULTRA', 'NORMAL'] &&
+        data.createdAt is timestamp && data.createdAt <= request.time &&
+        data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidCarConfig(data, userId, carId) {
+      return data.userId is string && data.userId == userId &&
+        data.carId is string && data.carId == carId && data.carId.size() >= 1 && data.carId.size() <= 60 &&
+        data.owned is bool &&
+        data.paintHex is int &&
+        data.paintFinishName in ['METALLIC', 'MATTE', 'CHROME'] &&
+        data.carbonHood is bool &&
+        data.exhaustTypeId is int && data.exhaustTypeId >= 0 && data.exhaustTypeId <= 20 &&
+        data.flamePresetId is int && data.flamePresetId >= 0 && data.flamePresetId <= 20 &&
+        data.backfireLevel is int && data.backfireLevel >= 1 && data.backfireLevel <= 5 &&
+        data.neonHex is int &&
+        data.spoilerTypeId is int && data.spoilerTypeId >= 0 && data.spoilerTypeId <= 20 &&
+        data.rimStyleId is int && data.rimStyleId >= 0 && data.rimStyleId <= 20 &&
+        data.caliperHex is int &&
+        data.stanceDrop is number && data.stanceDrop >= 0.0 && data.stanceDrop <= 1.0 &&
+        data.engineLevel is int && data.engineLevel >= 1 && data.engineLevel <= 5 &&
+        data.turboLevel is int && data.turboLevel >= 1 && data.turboLevel <= 5 &&
+        data.brakeLevel is int && data.brakeLevel >= 1 && data.brakeLevel <= 5 &&
+        data.handlingLevel is int && data.handlingLevel >= 1 && data.handlingLevel <= 5 &&
+        data.nosLevel is int && data.nosLevel >= 1 && data.nosLevel <= 5 &&
+        data.createdAt is timestamp && data.createdAt <= request.time &&
+        data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidLevelRecord(data, userId) {
+      return data.userId is string && data.userId == userId &&
+        data.levelId is int && data.levelId >= 0 && data.levelId <= 10000 &&
+        data.bestStars is int && data.bestStars >= 0 && data.bestStars <= 3 &&
+        data.bestTimeSec is number && data.bestTimeSec >= 0.0 && data.bestTimeSec <= 10000.0 &&
+        data.completed is bool &&
+        data.createdAt is timestamp && data.createdAt <= request.time &&
+        data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    match /users/{userId} {
+      allow get: if isOwner(userId) && isValidId(userId);
+      allow list: if isOwner(userId);
+
+      allow create: if isOwner(userId) &&
+        isValidId(userId) &&
+        incoming().keys().hasAll([
+          'userId', 'displayName', 'cash', 'selectedCarId',
+          'steeringModeName', 'timeOfDayName', 'weatherModeName', 'soundEnabled',
+          'totalDriftScore', 'bestDriftSession', 'totalBackfires',
+          'lastDailyClaimDay', 'dailyStreak', 'activeMapName', 'graphicsQualityName',
+          'createdAt', 'updatedAt'
+        ]) &&
+        incoming().keys().hasOnly([
+          'userId', 'displayName', 'cash', 'selectedCarId',
+          'steeringModeName', 'timeOfDayName', 'weatherModeName', 'soundEnabled',
+          'totalDriftScore', 'bestDriftSession', 'totalBackfires',
+          'lastDailyClaimDay', 'dailyStreak', 'activeMapName', 'graphicsQualityName',
+          'createdAt', 'updatedAt'
+        ]) &&
+        isValidPlayerProfile(incoming(), userId);
+
+      allow update: if isOwner(userId) &&
+        isValidId(userId) &&
+        isValidPlayerProfile(incoming(), userId) &&
+        incoming().userId == existing().userId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'displayName', 'cash', 'selectedCarId',
+          'steeringModeName', 'timeOfDayName', 'weatherModeName', 'soundEnabled',
+          'totalDriftScore', 'bestDriftSession', 'totalBackfires',
+          'lastDailyClaimDay', 'dailyStreak', 'activeMapName', 'graphicsQualityName',
+          'updatedAt'
+        ]);
+
+      allow delete: if isOwner(userId) && isValidId(userId);
+
+      match /cars/{carId} {
+        allow get: if isOwner(userId) && isValidId(userId) && isValidId(carId);
+        allow list: if isOwner(userId);
+
+        allow create: if isOwner(userId) &&
+          isValidId(userId) && isValidId(carId) &&
+          incoming().keys().hasAll([
+            'userId', 'carId', 'owned', 'paintHex', 'paintFinishName', 'carbonHood',
+            'exhaustTypeId', 'flamePresetId', 'backfireLevel', 'neonHex',
+            'spoilerTypeId', 'rimStyleId', 'caliperHex', 'stanceDrop',
+            'engineLevel', 'turboLevel', 'brakeLevel', 'handlingLevel', 'nosLevel',
+            'createdAt', 'updatedAt'
+          ]) &&
+          incoming().keys().hasOnly([
+            'userId', 'carId', 'owned', 'paintHex', 'paintFinishName', 'carbonHood',
+            'exhaustTypeId', 'flamePresetId', 'backfireLevel', 'neonHex',
+            'spoilerTypeId', 'rimStyleId', 'caliperHex', 'stanceDrop',
+            'engineLevel', 'turboLevel', 'brakeLevel', 'handlingLevel', 'nosLevel',
+            'createdAt', 'updatedAt'
+          ]) &&
+          isValidCarConfig(incoming(), userId, carId);
+
+        allow update: if isOwner(userId) &&
+          isValidId(userId) && isValidId(carId) &&
+          isValidCarConfig(incoming(), userId, carId) &&
+          incoming().userId == existing().userId &&
+          incoming().carId == existing().carId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'owned', 'paintHex', 'paintFinishName', 'carbonHood',
+            'exhaustTypeId', 'flamePresetId', 'backfireLevel', 'neonHex',
+            'spoilerTypeId', 'rimStyleId', 'caliperHex', 'stanceDrop',
+            'engineLevel', 'turboLevel', 'brakeLevel', 'handlingLevel', 'nosLevel',
+            'updatedAt'
+          ]);
+
+        allow delete: if isOwner(userId) && isValidId(userId) && isValidId(carId);
+      }
+
+      match /records/{levelId} {
+        allow get: if isOwner(userId) && isValidId(userId) && isValidId(levelId);
+        allow list: if isOwner(userId);
+
+        allow create: if isOwner(userId) &&
+          isValidId(userId) && isValidId(levelId) &&
+          incoming().keys().hasAll([
+            'userId', 'levelId', 'bestStars', 'bestTimeSec', 'completed',
+            'createdAt', 'updatedAt'
+          ]) &&
+          incoming().keys().hasOnly([
+            'userId', 'levelId', 'bestStars', 'bestTimeSec', 'completed',
+            'createdAt', 'updatedAt'
+          ]) &&
+          isValidLevelRecord(incoming(), userId);
+
+        allow update: if isOwner(userId) &&
+          isValidId(userId) && isValidId(levelId) &&
+          isValidLevelRecord(incoming(), userId) &&
+          incoming().userId == existing().userId &&
+          incoming().levelId == existing().levelId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'bestStars', 'bestTimeSec', 'completed', 'updatedAt'
+          ]);
+
+        allow delete: if isOwner(userId) && isValidId(userId) && isValidId(levelId);
+      }
+    }
+  }
+}
